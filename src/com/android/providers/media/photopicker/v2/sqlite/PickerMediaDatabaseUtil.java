@@ -528,6 +528,17 @@ public class PickerMediaDatabaseUtil {
                         new MatrixCursor(CloudMediaProviderContract.AlbumColumns.ALL_PROJECTION);
                 final String authority = pickerDBResponse.getString(pickerDBResponse.getColumnIndex(
                         PickerSQLConstants.MediaResponse.AUTHORITY.getProjectedName()));
+                // Restrict the authority to either the trusted cloud or local authority.
+                // This prevents malicious authorities from being propagated further.
+                final String pinnedAuthority = (cloudAuthority != null
+                        && cloudAuthority.equals(authority))
+                        ? cloudAuthority
+                        : localAuthority;
+                if (pinnedAuthority == null) {
+                    Log.e(TAG, "Cannot get merged album " + albumId
+                            + " with null pinnedAuthority for authority " + authority);
+                    return null;
+                }
                 final String[] projectionValue = new String[]{
                         /* albumId */ albumId,
                         pickerDBResponse.getString(pickerDBResponse.getColumnIndex(
@@ -536,10 +547,10 @@ public class PickerMediaDatabaseUtil {
                         pickerDBResponse.getString(pickerDBResponse.getColumnIndex(
                                 PickerSQLConstants.MediaResponse.MEDIA_ID.getProjectedName())),
                         /* count */ "0", // This value is not used anymore
-                        authority,
+                        pinnedAuthority,
                 };
                 result.addRow(projectionValue);
-                return new AlbumsCursorWrapper(result, authority, localAuthority);
+                return new AlbumsCursorWrapper(result, pinnedAuthority, localAuthority);
             }
 
             pickerDBResponse.close();

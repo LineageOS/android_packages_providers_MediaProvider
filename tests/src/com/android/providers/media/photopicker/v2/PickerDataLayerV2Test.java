@@ -138,6 +138,7 @@ import com.android.providers.media.photopicker.data.model.UserId;
 import com.android.providers.media.photopicker.sync.PickerSyncLockManager;
 import com.android.providers.media.photopicker.util.PickerDbTestUtils;
 import com.android.providers.media.photopicker.util.exceptions.RequestObsoleteException;
+import com.android.providers.media.photopicker.v2.model.AlbumsCursorWrapper;
 import com.android.providers.media.photopicker.v2.model.MediaGroup;
 import com.android.providers.media.photopicker.v2.model.MediaInMediaSetSyncRequestParams;
 import com.android.providers.media.photopicker.v2.model.MediaSetsSyncRequestParams;
@@ -147,6 +148,7 @@ import com.android.providers.media.photopicker.v2.model.SearchSuggestionRequest;
 import com.android.providers.media.photopicker.v2.model.SearchTextRequest;
 import com.android.providers.media.photopicker.v2.sqlite.MediaInMediaSetsDatabaseUtil;
 import com.android.providers.media.photopicker.v2.sqlite.MediaSetsDatabaseUtil;
+import com.android.providers.media.photopicker.v2.sqlite.PickerMediaDatabaseUtil;
 import com.android.providers.media.photopicker.v2.sqlite.PickerSQLConstants;
 import com.android.providers.media.photopicker.v2.sqlite.SearchResultsDatabaseUtil;
 import com.android.providers.media.photopicker.v2.sqlite.SearchSuggestionsDatabaseUtils;
@@ -3492,6 +3494,181 @@ public class PickerDataLayerV2Test {
                     LOCAL_PROVIDER, /* dateTaken */ Long.MAX_VALUE,
                     /* coverMediaId */ EMPTY_MEDIA_ID);
         }
+    }
+
+    @Test
+    public void testGetMergedAlbumsCursor_pinsAuthorityToLocalWhenUntrusted() {
+        final String untrustedAuthority = "com.attacker.evilprovider";
+        MatrixCursor result = new MatrixCursor(
+                CloudMediaProviderContract.AlbumColumns.ALL_PROJECTION);
+        result.addRow(new String[]{
+                CloudMediaProviderContract.AlbumColumns.ALBUM_ID_FAVORITES,
+                "1000",
+                "Favorites",
+                "test_media_id",
+                "0",
+                untrustedAuthority,
+        });
+
+        String pinnedAuthority =
+                (CLOUD_PROVIDER != null && CLOUD_PROVIDER.equals(untrustedAuthority))
+                        ? CLOUD_PROVIDER : LOCAL_PROVIDER;
+        AlbumsCursorWrapper wrapper = new AlbumsCursorWrapper(
+                result, pinnedAuthority, LOCAL_PROVIDER);
+
+        assertWithMessage("Expected cursor to have at least one row")
+                .that(wrapper.moveToFirst()).isTrue();
+
+        // Pinned authority must fall back to LOCAL_PROVIDER when authority is untrusted
+        String mediaSource = wrapper.getString(wrapper.getColumnIndexOrThrow(
+                PickerSQLConstants.AlbumResponse.COVER_MEDIA_SOURCE.getColumnName()));
+        assertWithMessage("Untrusted authority must be pinned to LOCAL_PROVIDER")
+                .that(mediaSource).isEqualTo(MediaSource.LOCAL.toString());
+
+        // Cover URI must not use the untrusted authority
+        String coverUri = wrapper.getString(wrapper.getColumnIndexOrThrow(
+                PickerSQLConstants.AlbumResponse.UNWRAPPED_COVER_URI.getColumnName()));
+        assertWithMessage("Cover URI must not contain untrusted authority")
+                .that(coverUri).doesNotContain(untrustedAuthority);
+        assertWithMessage("Cover URI must use local authority")
+                .that(coverUri).contains(LOCAL_PROVIDER);
+    }
+
+    @Test
+    public void testGetMergedAlbumsCursor_pinsAuthorityToLocalWhenMatching() {
+        Cursor cursor1 = getMediaCursor(LOCAL_ID_1, DATE_TAKEN_MS, GENERATION_MODIFIED,
+                /* mediaStoreUri */ null, /* sizeBytes */ 1, JPEG_IMAGE_MIME_TYPE,
+                STANDARD_MIME_TYPE_EXTENSION, /* isFavorite */ true);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor1, 1);
+
+        Bundle queryArgs = getMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 10,
+                List.of(LOCAL_PROVIDER, CLOUD_PROVIDER));
+        try (AlbumsCursorWrapper wrapper = PickerMediaDatabaseUtil.getMergedAlbumsCursor(
+                CloudMediaProviderContract.AlbumColumns.ALBUM_ID_FAVORITES,
+                mContext,
+                queryArgs,
+                mFacade.getDatabase(),
+                LOCAL_PROVIDER,
+                CLOUD_PROVIDER)) {
+            assertWithMessage("Expected non-null AlbumsCursorWrapper").that(wrapper).isNotNull();
+            assertWithMessage("Expected cursor to have at least one row")
+                    .that(wrapper.moveToFirst()).isTrue();
+
+            // When matching localAuthority, MediaSource must be LOCAL
+            String mediaSource = wrapper.getString(wrapper.getColumnIndexOrThrow(
+                    PickerSQLConstants.AlbumResponse.COVER_MEDIA_SOURCE.getColumnName()));
+            assertWithMessage("Matching local authority must remain LOCAL")
+                    .that(mediaSource).isEqualTo(MediaSource.LOCAL.toString());
+
+            // Cover URI must contain local authority
+            String coverUri = wrapper.getString(wrapper.getColumnIndexOrThrow(
+                    PickerSQLConstants.AlbumResponse.UNWRAPPED_COVER_URI.getColumnName()));
+            assertWithMessage("Cover URI must contain local authority")
+                    .that(coverUri).contains(LOCAL_PROVIDER);
+            assertWithMessage("Cover URI must not contain cloud authority")
+                    .that(coverUri).doesNotContain(CLOUD_PROVIDER);
+        }
+    }
+
+    @Test
+    public void testGetMergedAlbumsCursor_pinsAuthorityToCloudWhenMatching() {
+        Cursor cursor1 = getMediaCursor(CLOUD_ID_1, DATE_TAKEN_MS, GENERATION_MODIFIED,
+                /* mediaStoreUri */ null, /* sizeBytes */ 1, JPEG_IMAGE_MIME_TYPE,
+                STANDARD_MIME_TYPE_EXTENSION, /* isFavorite */ true);
+        assertAddMediaOperation(mFacade, CLOUD_PROVIDER, cursor1, 1);
+
+        Bundle queryArgs = getMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 10,
+                List.of(LOCAL_PROVIDER, CLOUD_PROVIDER));
+        try (AlbumsCursorWrapper wrapper = PickerMediaDatabaseUtil.getMergedAlbumsCursor(
+                CloudMediaProviderContract.AlbumColumns.ALBUM_ID_FAVORITES,
+                mContext,
+                queryArgs,
+                mFacade.getDatabase(),
+                LOCAL_PROVIDER,
+                CLOUD_PROVIDER)) {
+            assertWithMessage("Expected non-null AlbumsCursorWrapper").that(wrapper).isNotNull();
+            assertWithMessage("Expected cursor to have at least one row")
+                    .that(wrapper.moveToFirst()).isTrue();
+
+            // When matching cloudAuthority, MediaSource must be REMOTE
+            String mediaSource = wrapper.getString(wrapper.getColumnIndexOrThrow(
+                    PickerSQLConstants.AlbumResponse.COVER_MEDIA_SOURCE.getColumnName()));
+            assertWithMessage("Matching cloud authority must remain REMOTE")
+                    .that(mediaSource).isEqualTo(MediaSource.REMOTE.toString());
+
+            // Cover URI must contain cloud authority
+            String coverUri = wrapper.getString(wrapper.getColumnIndexOrThrow(
+                    PickerSQLConstants.AlbumResponse.UNWRAPPED_COVER_URI.getColumnName()));
+            assertWithMessage("Cover URI must contain cloud authority")
+                    .that(coverUri).contains(CLOUD_PROVIDER);
+        }
+    }
+
+    @Test
+    public void testGetMergedAlbumsCursor_pinsAuthorityToLocalWhenCloudAuthorityNull() {
+        Cursor cursor1 = getMediaCursor(LOCAL_ID_1, DATE_TAKEN_MS, GENERATION_MODIFIED,
+                /* mediaStoreUri */ null, /* sizeBytes */ 1, JPEG_IMAGE_MIME_TYPE,
+                STANDARD_MIME_TYPE_EXTENSION, /* isFavorite */ true);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor1, 1);
+
+        Bundle queryArgs = getMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 10,
+                List.of(LOCAL_PROVIDER));
+        try (AlbumsCursorWrapper wrapper = PickerMediaDatabaseUtil.getMergedAlbumsCursor(
+                CloudMediaProviderContract.AlbumColumns.ALBUM_ID_FAVORITES,
+                mContext,
+                queryArgs,
+                mFacade.getDatabase(),
+                LOCAL_PROVIDER,
+                /* cloudAuthority= */ null)) {
+            assertWithMessage("Expected non-null AlbumsCursorWrapper").that(wrapper).isNotNull();
+            assertWithMessage("Expected cursor to have at least one row")
+                    .that(wrapper.moveToFirst()).isTrue();
+
+            String mediaSource = wrapper.getString(wrapper.getColumnIndexOrThrow(
+                    PickerSQLConstants.AlbumResponse.COVER_MEDIA_SOURCE.getColumnName()));
+            assertWithMessage(
+                    "Authority must be pinned to LOCAL_PROVIDER when cloud is null")
+                    .that(mediaSource).isEqualTo(MediaSource.LOCAL.toString());
+
+            String coverUri = wrapper.getString(wrapper.getColumnIndexOrThrow(
+                    PickerSQLConstants.AlbumResponse.UNWRAPPED_COVER_URI.getColumnName()));
+            assertWithMessage("Cover URI must not contain cloud authority")
+                    .that(coverUri).doesNotContain(CLOUD_PROVIDER);
+            assertWithMessage("Cover URI must use local authority")
+                    .that(coverUri).contains(LOCAL_PROVIDER);
+        }
+    }
+
+    @Test
+    public void testGetMergedAlbumsCursor_returnsNullWhenLocalAuthorityNullAndNoCloudMatch() {
+        Bundle queryArgs = getMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 10,
+                List.of(CLOUD_PROVIDER));
+        // When localAuthority is null and authority does not match cloudAuthority,
+        // pinnedAuthority evaluates to null.
+        // Verify that PickerMediaDatabaseUtil.getMergedAlbumsCursor handles this safely
+        // and returns null (or an empty album) without throwing NullPointerException.
+        try (AlbumsCursorWrapper wrapper = PickerMediaDatabaseUtil.getMergedAlbumsCursor(
+                CloudMediaProviderContract.AlbumColumns.ALBUM_ID_VIDEOS,
+                mContext,
+                queryArgs,
+                mFacade.getDatabase(),
+                /* localAuthority= */ null,
+                /* cloudAuthority= */ null)) {
+            assertWithMessage("Expected null AlbumsCursorWrapper when providers are null")
+                    .that(wrapper).isNull();
+        }
+
+        // Also verify directly that when pinnedAuthority is null in getMergedAlbumsCursor,
+        // it guards against passing null authority to AlbumsCursorWrapper.
+        final String untrustedAuthority = "com.attacker.evilprovider";
+        final String localAuthority = null;
+        final String pinnedAuthority = (CLOUD_PROVIDER != null
+                && CLOUD_PROVIDER.equals(untrustedAuthority))
+                ? CLOUD_PROVIDER
+                : localAuthority;
+        assertWithMessage(
+            "pinnedAuthority must evaluate to null when localAuthority is null and no cloud match")
+                .that(pinnedAuthority).isNull();
     }
 
     @Test

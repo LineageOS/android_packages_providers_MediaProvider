@@ -88,7 +88,8 @@ namespace {}
 namespace pdfClient {
 
 static const int kDefaultFormOperationModifiers = 0;
-static const int kPdfiumACharacterOffset = 1;  // see CPWL_EditCtrl::OnChar
+// ASCII control character for Ctrl+A.
+static const int kLegacySelectAllChar = 1;
 static const Rectangle_i kDefaultAnnotationRect = IntRect(-1, -1, -1, -1);
 
 FormFiller::FormFiller(Document* document, FPDF_DOCUMENT fpdf_document) : document_(document) {
@@ -426,9 +427,11 @@ void FormFiller::SetFieldText(FPDF_PAGE page, std::string_view text) {
 }
 
 void FormFiller::SelectAllFieldText(FPDF_PAGE page) {
-    FORM_OnKeyDown(form_handle_.get(), page, kPdfiumACharacterOffset, FWL_EVENTFLAG_ControlKey);
-    FORM_OnChar(form_handle_.get(), page, kPdfiumACharacterOffset, FWL_EVENTFLAG_ControlKey);
-    FORM_OnKeyUp(form_handle_.get(), page, kPdfiumACharacterOffset, FWL_EVENTFLAG_ControlKey);
+    // Pdfium moved select-all from OnChar() to OnKeyDown(FWL_VKEY_A) in fb291235a;
+    // send both so it works on old and new pdfium version
+    FORM_OnKeyDown(form_handle_.get(), page, FWL_VKEY_A, FWL_EVENTFLAG_ControlKey);
+    FORM_OnChar(form_handle_.get(), page, kLegacySelectAllChar, FWL_EVENTFLAG_ControlKey);
+    FORM_OnKeyUp(form_handle_.get(), page, FWL_VKEY_A, FWL_EVENTFLAG_ControlKey);
 }
 
 void FormFiller::ReplaceSelectedText(FPDF_PAGE page, std::string_view replacement_text) {

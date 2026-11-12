@@ -139,6 +139,22 @@ TEST(Test, TextFieldSetText) {
 }
 
 /**
+ * Set the text of a text field repeatedly, as the editable PDF fragment does after every keystroke.
+ * Each call should replace the previous value rather than append to it.
+ */
+TEST(Test, TextFieldSetTextRepeatedlyReplacesRatherThanAppends) {
+    std::unique_ptr<Document> doc = LoadDocument(kTextForm);
+    std::shared_ptr<Page> page_zero = doc->GetPage(0, true);
+    page_zero->InitializeFormFilling();
+    int annotation_index = 1;
+
+    for (std::string_view typed : {"a", "ab", "abc"}) {
+        EXPECT_TRUE(page_zero->SetFormFieldText(annotation_index, typed));
+        EXPECT_EQ(typed, page_zero->GetFormWidgetInfo(annotation_index).text_value());
+    }
+}
+
+/**
  * Clear the text of a text field by setting it to empty string. The field
  * should be cleared and it should display like the expected file.
  */

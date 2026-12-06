@@ -151,6 +151,9 @@ class ConfigurationManager(
      * feature manager from being re-initialized.
      */
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    // Suppress warnings for using featureInfo.uiCustomizationParams, which is deprecated.
+    // This is necessary to maintain functionality until the deprecated field usage is removed.
+    @Suppress("DEPRECATION")
     fun setEmbeddedPhotopickerFeatureInfo(featureInfo: EmbeddedPhotoPickerFeatureInfo) {
         Log.d(TAG, "New featureInfo received: $featureInfo : Configuration will now update.")
 
@@ -180,22 +183,44 @@ class ConfigurationManager(
          * object
          */
         var highlightQueryResultsParams = getEmbeddedHighlightQueryResultsParams(featureInfo)
-        // Accommodate opening directly to album media page. We don't need to validate the album
-        // here since it's already done when the highlight params are extracted.
-        val startDestination =
-            if (
+
+        fun getDefaultOrHighlightDestination(): PhotopickerDestinations {
+            return if (
                 highlightQueryResultsParams.queryResultsHighlightType ==
                     QueryResultsHighlightType.HIGHLIGHT_MEDIA_RESULTS &&
                     highlightQueryResultsParams.queryResultsHighlightQuery is HighlightQuery.Album
             ) {
                 PhotopickerDestinations.HIGHLIGHT_ALBUM_MEDIA_GRID
             } else {
-                PhotopickerDestinations.DEFAULT
+                if (Flags.enableEmbeddedPickerV2Apis()) {
+                    PhotopickerDestinations.PHOTO_GRID
+                } else {
+                    PhotopickerDestinations.DEFAULT
+                }
             }
+        }
+
+        val startDestination =
+            if (Flags.enableEmbeddedPickerV2Apis()) {
+                when (featureInfo.launchTab) {
+                    EmbeddedPhotoPickerFeatureInfo.TAB_ALBUMS ->
+                        PhotopickerDestinations.CATEGORY_GRID
+                    EmbeddedPhotoPickerFeatureInfo.TAB_IMAGES -> PhotopickerDestinations.PHOTO_GRID
+                    else -> getDefaultOrHighlightDestination()
+                }
+            } else {
+                getDefaultOrHighlightDestination()
+            }
+
         val launchedInExpandedState = featureInfo.isPickerLaunchedInExpandedState
 
         // Check if calling app is requesting access to metadata
-        val locationMetadataAccessRequested = featureInfo.isLocationMetadataRequested
+        val locationMetadataAccessRequested =
+            if (Flags.enablePickerLocationMetadataApi()) {
+                featureInfo.isLocationMetadataRequested
+            } else {
+                false
+            }
 
         // Get calling app's constraints on items for them to be selectable
         val selectionParams =
@@ -205,12 +230,29 @@ class ConfigurationManager(
                 null
             }
 
-        // get calling app's ui customization params
+        // Priority to the new Embedded ui customization params if available
+        val embeddedUiCustomizationParams =
+            if (Flags.enableEmbeddedPickerV2Apis()) {
+                featureInfo.embeddedUiCustomizationParams
+            } else {
+                null
+            }
+
         val uiCustomizationParams =
-            if (Flags.enablePhotopickerUiCustomizationParamsApi()) {
+            if (
+                embeddedUiCustomizationParams == null &&
+                    Flags.enablePhotopickerUiCustomizationParamsApi()
+            ) {
                 featureInfo.uiCustomizationParams
             } else {
                 null
+            }
+
+        val embeddedCollapsedModeScrollingEnabled =
+            if (Flags.enableEmbeddedPickerV2Apis()) {
+                featureInfo.isCollapsedModeScrollingEnabled
+            } else {
+                false
             }
 
         // Use updateAndGet to ensure that the values are set before this method returns so that
@@ -228,6 +270,8 @@ class ConfigurationManager(
                 locationMetadataAccessRequested = locationMetadataAccessRequested,
                 selectionParams = selectionParams,
                 uiCustomizationParams = uiCustomizationParams,
+                embeddedCollapsedModeScrollingEnabled = embeddedCollapsedModeScrollingEnabled,
+                embeddedUiCustomizationParams = embeddedUiCustomizationParams,
             )
         }
     }
@@ -435,19 +479,20 @@ class ConfigurationManager(
                     /* defaultValue= */ FEATURE_PICKER_CHOICE_MANAGED_SELECTION.second,
                 ),
             PICKER_HIGHLIGHT_MEDIA_FEATURE_ENABLED = Flags.enablePickerHighlightSearchResultsApis(),
-            PICKER_SEARCH_ENABLED = Flags.enablePhotopickerSearch(),
             PICKER_DATESCRUBBER_ENABLED = Flags.enablePhotopickerDatescrubber(),
             PICKER_LOCATION_METADATA_ENABLED = Flags.enablePhotopickerLocationMetadata(),
-            PICKER_TRANSCODING_ENABLED = Flags.enablePhotopickerTranscoding(),
             PICKER_THUMBNAIL_PRELOAD_ENABLED = Flags.enablePhotopickerThumbnailPreload(),
             MODERN_CLOUD_SETTINGS_ENABLED = Flags.enableModernPhotopickerCloudSettingsPage(),
-            PICKER_DELETE_HISTORY_SUGGESTION = Flags.enablePhotopickerDeleteHistorySuggestion(),
             PICKER_OFFLINE_BANNERS_ENABLED = Flags.enablePhotopickerOfflineBanners(),
             PICKER_BANNER_REDESIGN_ENABLED = Flags.enablePhotopickerBannerRedesign(),
             CMP_IMPROVEMENTS_ENABLED = Flags.enableCmpImprovements(),
             PICKER_SELECTION_PARAMS_ENABLED =
                 Flags.enablePhotopickerSelectionParamsApi() &&
                     Flags.enablePhotopickerSelectionParamsUsage(),
+            EMBEDDED_PICKER_V2_ENABLED =
+                Flags.enableEmbeddedPickerV2Apis() && Flags.enableEmbeddedPickerV2(),
+            ENABLE_CMP_IMPROVEMENTS_BANNERS_RESET_FOLLOWUP =
+                Flags.enableCmpImprovementsBannersResetFollowup(),
         )
     }
 

@@ -44,12 +44,13 @@ import com.android.photopicker.core.features.PhotopickerUiFeature
 import com.android.photopicker.core.features.PrefetchResultKey
 import com.android.photopicker.core.features.Priority
 import com.android.photopicker.core.navigation.PhotopickerDestinations
-import com.android.photopicker.core.navigation.PhotopickerDestinations.ALBUM_GRID
 import com.android.photopicker.core.navigation.PhotopickerDestinations.ALBUM_MEDIA_GRID
+import com.android.photopicker.core.navigation.PhotopickerDestinations.CATEGORY_GRID
 import com.android.photopicker.core.navigation.PhotopickerDestinations.PHOTO_GRID
 import com.android.photopicker.core.navigation.Route
 import com.android.photopicker.core.obtainViewModel
 import com.android.photopicker.data.model.Group
+import com.android.photopicker.features.highlightmediaresults.HighlightMediaViewModel
 import com.android.photopicker.features.highlightmediaresults.model.HighlightAlbum.Companion.getAlbumNameFromAlbum
 import com.android.photopicker.features.highlightmediaresults.model.HighlightQuery
 import kotlinx.coroutines.Deferred
@@ -67,7 +68,7 @@ class CategoryGridFeature : PhotopickerUiFeature {
         override fun isEnabled(
             config: PhotopickerConfiguration,
             deferredPrefetchResultsMap: Map<PrefetchResultKey, Deferred<Any?>>,
-        ) = config.flags.PICKER_SEARCH_ENABLED
+        ) = true
 
         override fun build(featureManager: FeatureManager) = CategoryGridFeature()
 
@@ -83,6 +84,7 @@ class CategoryGridFeature : PhotopickerUiFeature {
     override val eventsProduced =
         setOf(
             Event.ShowSnackbarMessage::class.java,
+            Event.DismissSnackbar::class.java,
             Event.LogPhotopickerUIEvent::class.java,
             Event.LogPhotopickerAlbumOpenedUIEvent::class.java,
             Event.LogPhotopickerPageInfo::class.java,
@@ -96,7 +98,7 @@ class CategoryGridFeature : PhotopickerUiFeature {
         return setOf(
             // The main grid of the user's category.
             object : Route {
-                override val route = ALBUM_GRID.route
+                override val route = CATEGORY_GRID.route
                 override val initialRoutePriority = Priority.MEDIUM.priority
                 override val arguments = emptyList<NamedNavArgument>()
                 override val deepLinks = emptyList<NavDeepLink>()
@@ -104,7 +106,7 @@ class CategoryGridFeature : PhotopickerUiFeature {
                 override val dialogProperties = null
 
                 /*
-                Animations for ALBUM_GRID for CategoryGridFeature
+                Animations for CATEGORY_GRID for CategoryGridFeature
                 - When navigating directly, content will slide IN from the left edge.
                 - When navigating away, content will slide OUT towards the left edge.
                 - When returning from the backstack, content will slide IN from the right edge.
@@ -339,14 +341,19 @@ class CategoryGridFeature : PhotopickerUiFeature {
                             (pickerRuntimeEnv == PhotopickerRuntimeEnv.EMBEDDED &&
                                 configuration.embeddedPickerLaunchedInExpandedState)
 
-                    if (highlightQuery is HighlightQuery.Album && canOpenToAlbumPage) {
-                        val viewModel: CategoryGridViewModel =
-                            obtainViewModel(isActivityScoped = true)
+                    val viewModel: HighlightMediaViewModel = obtainViewModel(isSessionScoped = true)
+                    val localAuthority = viewModel.getLocalAlbumAuthority()
+
+                    if (
+                        highlightQuery is HighlightQuery.Album &&
+                            canOpenToAlbumPage &&
+                            localAuthority != null
+                    ) {
                         val context = LocalContext.current
                         val album =
                             Group.BaseAlbum(
                                 id = highlightQuery.album.albumId,
-                                authority = viewModel.getLocalAlbumAuthority(),
+                                authority = localAuthority,
                                 displayName = getAlbumNameFromAlbum(context, highlightQuery.album),
                             )
                         // Set the album so that it can be retrieved by the nav bar.

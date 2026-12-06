@@ -75,7 +75,7 @@ struct dirhandle {
     // number of directory entries in the given directory. 'de' holds the list
     // of directory entries for the directory handle and this list is available
     // across subsequent readdir() calls for the same directory handle.
-    std::vector<std::shared_ptr<DirectoryEntry>> de;
+    std::vector<DirectoryEntry> de;
 
     ~dirhandle() { closedir(d); }
 };
@@ -196,7 +196,7 @@ class node {
         std::lock_guard<std::recursive_mutex> guard(*lock_);
         if (refcount_ >= count) {
             refcount_ -= count;
-            if (refcount_ == 0) {
+            if (refcount_ == 0 && handles_.empty() && dirhandles_.empty()) {
                 delete this;
                 return true;
             }
@@ -245,6 +245,11 @@ class node {
     void SetDeleted() {
         std::lock_guard<std::recursive_mutex> guard(*lock_);
         deleted_ = true;
+    }
+
+    bool IsDeleted() const {
+        std::lock_guard<std::recursive_mutex> guard(*lock_);
+        return deleted_;
     }
 
     void RenameChild(const std::string& old_name, const std::string& new_name, node* new_parent) {
@@ -324,13 +329,14 @@ class node {
         handles_.emplace_back(std::unique_ptr<handle>(h));
     }
 
-    void DestroyHandle(handle* h) {
+    bool DestroyHandle(handle* h) {
         // A deadlock occurs between FuseDaemon lock and inode lock in the photo picker scenario.
         // In order to address this deadlock, we release the FuseDaemon lock before closing the
         // backing file.
         std::unique_ptr<handle> temp;
+        std::recursive_mutex* lock = lock_;
 
-        lock_->lock();
+        lock->lock();
 
         auto comp = [h](const std::unique_ptr<handle>& ptr) { return ptr.get() == h; };
         auto it = std::find_if(handles_.begin(), handles_.end(), comp);
@@ -338,7 +344,14 @@ class node {
         temp = std::move(*it);
         handles_.erase(it);
 
-        lock_->unlock();
+        bool deleted = false;
+        if (refcount_ == 0 && handles_.empty() && dirhandles_.empty()) {
+            delete this;
+            deleted = true;
+        }
+
+        lock->unlock();
+        return deleted;
     }
 
     bool HasCachedHandle() const {
@@ -392,13 +405,20 @@ class node {
         dirhandles_.emplace_back(std::unique_ptr<dirhandle>(d));
     }
 
-    void DestroyDirHandle(dirhandle* d) {
-        std::lock_guard<std::recursive_mutex> guard(*lock_);
+    bool DestroyDirHandle(dirhandle* d) {
+        std::recursive_mutex* lock = lock_;
+        std::lock_guard<std::recursive_mutex> guard(*lock);
 
         auto comp = [d](const std::unique_ptr<dirhandle>& ptr) { return ptr.get() == d; };
         auto it = std::find_if(dirhandles_.begin(), dirhandles_.end(), comp);
         CHECK(it != dirhandles_.end());
         dirhandles_.erase(it);
+
+        if (refcount_ == 0 && handles_.empty() && dirhandles_.empty()) {
+            delete this;
+            return true;
+        }
+        return false;
     }
 
     // Deletes the tree of nodes rooted at |tree|.

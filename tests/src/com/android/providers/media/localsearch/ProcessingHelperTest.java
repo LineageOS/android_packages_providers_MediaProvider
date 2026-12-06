@@ -16,11 +16,34 @@
 
 package com.android.providers.media.localsearch;
 
+import static android.app.ondeviceintelligence.OnDeviceIntelligenceException.PROCESSING_ERROR_BAD_DATA;
+import static android.app.ondeviceintelligence.OnDeviceIntelligenceException.PROCESSING_ERROR_BUSY;
+import static android.app.ondeviceintelligence.OnDeviceIntelligenceException.PROCESSING_ERROR_REQUEST_NOT_SAFE;
+import static android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_NONE;
+
+import static com.android.providers.media.MediaProvider.MEDIAPROVIDER_PREFS;
+import static com.android.providers.media.localsearch.MediaProcessingStatus.FILE_ID_COLUMN;
+import static com.android.providers.media.localsearch.MediaProcessingStatus.GEN_MODIFIED;
+import static com.android.providers.media.localsearch.MediaProcessingStatus.MEDIA_EMBEDDING_STATUS;
+import static com.android.providers.media.localsearch.MediaProcessingStatus.MEDIA_LABEL_STATUS;
 import static com.android.providers.media.localsearch.MediaProcessingStatus.MEDIA_PROCESSING_STATUS_TABLE;
+import static com.android.providers.media.localsearch.MediaProcessingStatus.METADATA_LABEL_STATUS;
 import static com.android.providers.media.localsearch.MediaProcessingStatus.STATUS_COMPLETED;
+import static com.android.providers.media.localsearch.MediaProcessingStatus.STATUS_NON_RETRYABLE;
+import static com.android.providers.media.localsearch.MediaProcessingStatus.STATUS_UNPROCESSED;
+import static com.android.providers.media.localsearch.MediaProcessingStatus.STATUS_UNSAFE_MEDIA;
+import static com.android.providers.media.localsearch.ProcessingConstants.CURRENT_SAFETY_ANCHORS_VERSION;
+import static com.android.providers.media.localsearch.ProcessingConstants.DEFAULT_SAFETY_ANCHORS_VERSION;
+import static com.android.providers.media.localsearch.ProcessingConstants.SAFETY_ANCHORS;
+import static com.android.providers.media.localsearch.ProcessingConstants.SAFETY_ANCHORS_DATE_TAKEN;
+import static com.android.providers.media.localsearch.ProcessingConstants.SAFETY_ANCHORS_VERSION_KEY;
+import static com.android.providers.media.localsearch.ProcessingConstants.SAFETY_ANCHOR_VOLUME;
+import static com.android.providers.media.localsearch.ProcessingHelper.LAST_GEN_MODIFIED_WITH_EMBEDDINGS;
 import static com.android.providers.media.localsearch.ProcessingHelper.LAST_GEN_MODIFIED_WITH_LOCATION_LABEL;
+import static com.android.providers.media.localsearch.ProcessingHelper.LAST_GEN_MODIFIED_WITH_MEDIA_LABEL;
 import static com.android.providers.media.localsearch.ProcessingHelper.LAST_GEN_MODIFIED_WITH_METADATA_LABEL;
 import static com.android.providers.media.localsearch.ProcessingUtils.isDefaultSearchMediaServiceSupported;
+import static com.android.providers.media.localsearch.TestDefaultMediaLabelResolver.MODEL_SIG;
 
 import static com.google.common.truth.Truth.assertThat;
 
@@ -28,14 +51,17 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assume.assumeNoException;
 import static org.junit.Assume.assumeNotNull;
 import static org.junit.Assume.assumeTrue;
+import static org.mockito.Mockito.mock;
 
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.Cursor;
-import android.location.Geocoder;
+import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
 import android.provider.MediaStore.Files.FileColumns;
+import android.provider.mediaprocessingservice.EmbeddingVector;
 
 import androidx.appsearch.app.GenericDocument;
 import androidx.appsearch.app.SearchSpec;
@@ -55,6 +81,7 @@ import org.junit.runner.RunWith;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executor;
 
 @RunWith(AndroidJUnit4.class)
@@ -70,6 +97,7 @@ public class ProcessingHelperTest {
     private DatabaseHelper mDatabaseHelper;
     private ProcessingHelper mProcessingHelper;
     private AppSearchDbManager mAppSearchDbManager;
+    private TestDefaultMediaLabelResolver mMediaLabelResolver;
 
     // Executor that runs immediately on the current thread
     private final Executor mDirectExecutor = Runnable::run;
@@ -89,12 +117,17 @@ public class ProcessingHelperTest {
         try {
             mProcessingHelper = new ProcessingHelper(mIsolatedContext, mDatabaseHelper,
                     mDirectExecutor);
+            mMediaLabelResolver = new TestDefaultMediaLabelResolver(mIsolatedContext,
+                    mock(ODIMWrapper.class));
+            mProcessingHelper.setMediaLabelResolver(mMediaLabelResolver);
             mAppSearchDbManager = mProcessingHelper.mAppSearchDbManager;
             assumeNotNull(mAppSearchDbManager);
         } catch (UnsupportedOperationException e) {
             // Required appSearch features are not supported.
             assumeNoException("AppSearch features are not supported on this device", e);
         }
+
+        ProcessingHelper.sSafetyAnchorsInitialised = false;
 
         mProcessingHelper.mPrefs.edit().clear().apply();
 
@@ -110,6 +143,7 @@ public class ProcessingHelperTest {
 
         if (mAppSearchDbManager != null) {
             deleteAllAppSearchDocuments();
+            ProcessingHelper.sSafetyAnchorsInitialised = false;
             mAppSearchDbManager.disconnect();
         }
 
@@ -148,113 +182,6 @@ public class ProcessingHelperTest {
     }
 
     @Test
-    public void testProcessLocationLabels() throws Exception {
-        // This test requires a working Geocoder.
-        assumeTrue(Geocoder.isPresent());
-
-
-        // 1. Insert file with valid Lat/Long (Mountain View)
-        long genModified = 200L;
-        long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, "geo_pic.jpg", "/DCIM/geo_pic.jpg",
-                genModified, TEST_LAT, TEST_LONG);
-
-        // 2. Pre-populate MediaProcessingStatus table (Metadata processing does this)
-        // This is necessary because processLocationLabels() queries this table to find candidates.
-        mDatabaseHelper.runWithTransaction((db) -> {
-            ContentValues statusRow = new ContentValues();
-            statusRow.put(MediaProcessingStatus.FILE_ID_COLUMN, fileId);
-            statusRow.put(MediaProcessingStatus.MEDIA_TYPE, FileColumns.MEDIA_TYPE_IMAGE);
-            statusRow.put(MediaProcessingStatus.GEN_MODIFIED, genModified);
-            statusRow.put(MediaProcessingStatus.METADATA_LABEL_STATUS, 1); // 1 = Completed
-            statusRow.put(MediaProcessingStatus.LOCATION_LABEL_STATUS, 0); // 0 = Pending
-            return db.insert(MEDIA_PROCESSING_STATUS_TABLE, null, statusRow);
-        });
-
-        assumeNotNull(mProcessingHelper.mLocationResolver);
-        mProcessingHelper.runProcessLocationLabels();
-
-        // Verify SharedPreferences updated
-        long lastGen = mProcessingHelper.mPrefs.getLong(LAST_GEN_MODIFIED_WITH_LOCATION_LABEL, -1);
-        assertEquals(genModified, lastGen);
-
-        // Verify AppSearch has location data
-        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(List.of(fileId));
-
-        // If the geocoder failed (network/setup), the doc might not exist or have null location.
-        mDatabaseHelper.runWithoutTransaction((db) -> {
-            if (!results.isEmpty()) {
-                GenericDocument doc = results.get(0);
-                String location = doc.getPropertyString(MediaItem.PROPERTY_LOCATION_EXTRACTED);
-
-                // If Geocoder worked, we expect "United States" or "Mountain View"
-                // If it failed/timed out silently, this might be null.
-                if (location != null) {
-                    assertThat(location).contains("United States");
-                }
-
-                // Verify Status Table is marked as processed (status > 0)
-                try (Cursor c = db.query("media_processing_status",
-                        new String[]{"location_label_status"}, "file_id=?",
-                        new String[]{String.valueOf(fileId)}, null, null, null)) {
-                    assertThat(c.moveToFirst()).isTrue();
-                    assertThat(c.getInt(0)).isNotEqualTo(0); // Should not be pending
-                }
-            }
-            return null;
-        });
-    }
-
-    @Test
-    public void testRetryLocationLabels() throws Exception {
-        assumeTrue(Geocoder.isPresent());
-
-        // 1. Insert a file with valid Lat/Long
-        long fileGenModified = 100L;
-        long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, "retry_geo_pic.jpg",
-                "/DCIM/retry_geo_pic.jpg", fileGenModified, TEST_LAT, TEST_LONG);
-
-        // 2. Set up a PREVIOUS FAILURE for this file in the status table.
-        mDatabaseHelper.runWithTransaction((db) -> {
-            ContentValues statusRow = new ContentValues();
-            statusRow.put(MediaProcessingStatus.FILE_ID_COLUMN, fileId);
-            statusRow.put(MediaProcessingStatus.MEDIA_TYPE, FileColumns.MEDIA_TYPE_IMAGE);
-            statusRow.put(MediaProcessingStatus.GEN_MODIFIED, fileGenModified);
-            statusRow.put(MediaProcessingStatus.METADATA_LABEL_STATUS, STATUS_COMPLETED);
-            // Status is 1 (Failed once), NOT 0 (Pending) and NOT 999 (Completed)
-            statusRow.put(MediaProcessingStatus.LOCATION_LABEL_STATUS, 1);
-            return db.insert(MEDIA_PROCESSING_STATUS_TABLE, null, statusRow);
-        });
-
-        // 3. Set the last processed generation to be HIGHER than the file.
-        // This simulates that the main job has moved past this file, making it eligible for retry.
-        long lastProcessedGenModifiedForLocation = fileGenModified + 10;
-        mProcessingHelper.mPrefs.edit()
-                .putLong(LAST_GEN_MODIFIED_WITH_LOCATION_LABEL, lastProcessedGenModifiedForLocation)
-                .apply();
-
-        // 4. Trigger the retry logic
-        assumeNotNull(mProcessingHelper.mLocationResolver);
-        mProcessingHelper.runRetryLocationLabels();
-
-        // 5. Verify the SQLite Status Table was updated.
-        mDatabaseHelper.runWithoutTransaction((db) -> {
-            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
-                    new String[]{MediaProcessingStatus.LOCATION_LABEL_STATUS},
-                    MediaProcessingStatus.FILE_ID_COLUMN + "=?",
-                    new String[]{String.valueOf(fileId)}, /*groupBy*/ null,
-                    /*having*/ null, /*orderBy*/ null)) {
-
-                assertThat(c.moveToFirst()).isTrue();
-                int status = c.getInt(0);
-
-                // Check is that the processing status is NOT 1 anymore (it was touched).
-                assertThat(status).isNotEqualTo(1);
-            }
-            return null;
-        });
-    }
-
-    @Test
     public void testRetryLocationLabels_skipsFilesNewerThanLastProcessed() throws Exception {
         // 1. File is NEWER (Gen = 300) than the lastProcessedGenModified (Gen = 200)
         long fileGen = 300L;
@@ -266,7 +193,7 @@ public class ProcessingHelperTest {
         // Insert new unprocessed file
         mDatabaseHelper.runWithTransaction((db) -> {
             ContentValues statusRow = new ContentValues();
-            statusRow.put(MediaProcessingStatus.FILE_ID_COLUMN, fileId);
+            statusRow.put(FILE_ID_COLUMN, fileId);
             statusRow.put(MediaProcessingStatus.MEDIA_TYPE, FileColumns.MEDIA_TYPE_IMAGE);
             statusRow.put(MediaProcessingStatus.GEN_MODIFIED, fileGen);
             statusRow.put(MediaProcessingStatus.METADATA_LABEL_STATUS, STATUS_COMPLETED);
@@ -285,7 +212,7 @@ public class ProcessingHelperTest {
         mDatabaseHelper.runWithoutTransaction((db) -> {
             try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
                     new String[]{MediaProcessingStatus.LOCATION_LABEL_STATUS},
-                    MediaProcessingStatus.FILE_ID_COLUMN + "=?",
+                    FILE_ID_COLUMN + "=?",
                     new String[]{String.valueOf(fileId)}, null, null, null)) {
                 assertThat(c.moveToFirst()).isTrue();
                 assertThat(c.getInt(0)).isEqualTo(0); // Unchanged
@@ -293,6 +220,482 @@ public class ProcessingHelperTest {
             return null;
         });
     }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testProcessImageDescriptions() throws Exception {
+        // 1. Insert test image file
+        long genModified = 100L;
+        String fileName = "image_desc_test_" + System.currentTimeMillis() + ".jpg";
+        long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName,
+                "/storage/emulated/0/DCIM/" + fileName, genModified, null, null);
+        Uri uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId);
+
+        // 2. Run metadata processing to ensure entry in MEDIA_PROCESSING_STATUS_TABLE
+        mProcessingHelper.runProcessMetadataLabels();
+
+        // 3. Mock resolver responses
+        List<String> testDescriptions = List.of("A cute dog", "playing in the park");
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri, testDescriptions);
+
+        // 4. Run image description processing
+        mProcessingHelper.runProcessImageDescriptions();
+
+        // 5. Verify DB status updated to success
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{MEDIA_LABEL_STATUS}, FILE_ID_COLUMN + "=?",
+                    new String[]{String.valueOf(fileId)}, null, null, null)) {
+                assertThat(c.moveToFirst()).isTrue();
+                assertThat(c.getInt(0)).isEqualTo(STATUS_COMPLETED);
+            }
+            return null;
+        });
+
+        // 6. Verify AppSearch updated with the joined description
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(List.of(fileId));
+        assertThat(results).hasSize(1);
+        GenericDocument doc = results.get(0);
+        String actualDescription = doc.getPropertyString(MediaItem.PROPERTY_MEDIA_DESCRIPTION);
+        assertThat(actualDescription).isEqualTo(String.join(" ", testDescriptions));
+
+        // 7. Verify SharedPreferences updated
+        long lastGen = mProcessingHelper.mPrefs.getLong(LAST_GEN_MODIFIED_WITH_MEDIA_LABEL, -1);
+        assertEquals(genModified, lastGen);
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testMaybeInitializeSafetyAnchors() throws Exception {
+        mockSafetyAnchors();
+
+        mProcessingHelper.maybeInitializeSafetyAnchors();
+
+        // Verify that all anchors were inserted into the AppSearch db
+        List<Long> anchorIds = new ArrayList<>(SAFETY_ANCHORS.keySet());
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(anchorIds);
+
+        assertThat(results).hasSize(SAFETY_ANCHORS.size());
+
+        // Verify content of one of the anchors
+        GenericDocument nsfwAnchor = results.stream()
+                .filter(doc -> doc.getId().equals("-1"))
+                .findFirst()
+                .orElse(null);
+
+        assertThat(nsfwAnchor).isNotNull();
+        androidx.appsearch.app.EmbeddingVector[] embeddings =
+                nsfwAnchor.getPropertyEmbeddingArray(MediaItem.PROPERTY_EMBEDDINGS);
+        assertThat(embeddings).hasLength(1);
+        assertThat(embeddings[0].getValues()).isEqualTo(new float[]{0.1f});
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testMaybeInitializeSafetyAnchors_whenVersionUpgraded_reinitializesAnchors()
+            throws Exception {
+        mockSafetyAnchors();
+
+        // 1. Simulate an older version (version 1) saved in SharedPreferences
+        mProcessingHelper.mPrefs.edit().putInt(
+                SAFETY_ANCHORS_VERSION_KEY, DEFAULT_SAFETY_ANCHORS_VERSION).apply();
+
+        // 2. Insert a pre-existing anchor document with ID -1 and old embedding values
+        MediaItem dummyAnchor = new MediaItem(-1L, MEDIA_TYPE_NONE,
+                SAFETY_ANCHORS_DATE_TAKEN, SAFETY_ANCHOR_VOLUME);
+        dummyAnchor.setEmbeddings(List.of(new androidx.appsearch.app.EmbeddingVector(
+                new float[]{0.99f}, MODEL_SIG)));
+        mAppSearchDbManager.upsertDocuments(List.of(dummyAnchor), /* updateOnly */ false);
+
+        // 3. Trigger maybeInitializeSafetyAnchors
+        mProcessingHelper.maybeInitializeSafetyAnchors();
+
+        // 4. Verify all current safety anchors are initialized in AppSearch
+        List<Long> anchorIds = new ArrayList<>(SAFETY_ANCHORS.keySet());
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(anchorIds);
+        assertThat(results).hasSize(SAFETY_ANCHORS.size());
+
+        // 5. Verify that SharedPreferences is updated to CURRENT_SAFETY_ANCHORS_VERSION
+        int savedVersion = mProcessingHelper.mPrefs.getInt(
+                SAFETY_ANCHORS_VERSION_KEY, DEFAULT_SAFETY_ANCHORS_VERSION);
+        assertThat(savedVersion).isEqualTo(CURRENT_SAFETY_ANCHORS_VERSION);
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testProcessMediaEmbeddings() throws Exception {
+        // 1. Insert test image file
+        long genModified = 300L;
+        String fileName = "media_label_test" + System.currentTimeMillis() + ".jpg";
+        long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName,
+                "/storage/emulated/0/DCIM/" + fileName, genModified, null, null);
+        Uri uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId);
+
+        // 2. Insert status row
+        mProcessingHelper.runProcessMetadataLabels();
+
+        // 3. Mock resolver response and populate AppSearch image description
+        String testDescription = "A test image description";
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri, List.of(testDescription));
+        mProcessingHelper.runProcessImageDescriptions();
+
+        float[] vectorValues = {0.1f, 0.2f, 0.3f};
+        EmbeddingVector testEmbedding = new EmbeddingVector(vectorValues, MODEL_SIG);
+        mMediaLabelResolver.mockGenerateEmbeddingsForMedia(uri, List.of(testEmbedding));
+
+        mockSafetyAnchors();
+
+        // 5. Run processing
+        mProcessingHelper.runProcessMediaEmbeddings();
+
+        // 6. Verify status updated in DB
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{MEDIA_EMBEDDING_STATUS}, FILE_ID_COLUMN + "=?",
+                    new String[]{String.valueOf(fileId)}, null, null, null)) {
+                assertThat(c.moveToFirst()).isTrue();
+                assertThat(c.getInt(0)).isEqualTo(STATUS_COMPLETED);
+            }
+            return null;
+        });
+
+        // 7. Verify AppSearch update
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(List.of(fileId));
+        assertThat(results).hasSize(1);
+        GenericDocument doc = results.get(0);
+        androidx.appsearch.app.EmbeddingVector[] embeddings = doc.getPropertyEmbeddingArray(
+                MediaItem.PROPERTY_EMBEDDINGS);
+        assertThat(embeddings).isNotNull();
+        assertThat(embeddings).hasLength(1);
+
+        float[] actualValues = embeddings[0].getValues();
+        assertThat(actualValues.length).isEqualTo(vectorValues.length);
+        for (int i = 0; i < vectorValues.length; i++) {
+            assertEquals(vectorValues[i], actualValues[i], 0.001f);
+        }
+        assertThat(embeddings[0].getModelSignature()).isEqualTo(MODEL_SIG);
+
+        // 8. Verify SharedPreferences updated
+        long lastGen = mProcessingHelper.mPrefs.getLong(LAST_GEN_MODIFIED_WITH_EMBEDDINGS, -1);
+        assertEquals(genModified, lastGen);
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testProcessMediaEmbeddings_nonRetryableError() throws Exception {
+        // 1. Insert test image file
+        long genModified = 300L;
+        String fileName = "media_label_test_err" + System.currentTimeMillis() + ".jpg";
+        long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName,
+                "/storage/emulated/0/DCIM/" + fileName, genModified, null, null);
+        Uri uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId);
+
+        // 2. Insert status row
+        mProcessingHelper.runProcessMetadataLabels();
+
+        // 3. Mock resolver to fail with permanent error
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri, List.of("description"));
+        mProcessingHelper.runProcessImageDescriptions();
+        mMediaLabelResolver.mockGenerateEmbeddingsForMediaFailure(uri,
+                PROCESSING_ERROR_BAD_DATA);
+
+        mockSafetyAnchors();
+
+        // 4. Run processing
+        mProcessingHelper.runProcessMediaEmbeddings();
+
+        // 5. Verify status updated to Unretryable
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{MEDIA_EMBEDDING_STATUS}, FILE_ID_COLUMN + "=?",
+                    new String[]{String.valueOf(fileId)}, null, null, null)) {
+                assertThat(c.moveToFirst()).isTrue();
+                assertThat(c.getInt(0)).isEqualTo(STATUS_NON_RETRYABLE);
+            }
+            return null;
+        });
+
+        // 6. Verify AppSearch was NOT updated (no embeddings)
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(List.of(fileId));
+        assertThat(results).hasSize(1);
+        GenericDocument doc = results.get(0);
+        androidx.appsearch.app.EmbeddingVector[] embeddings = doc.getPropertyEmbeddingArray(
+                MediaItem.PROPERTY_EMBEDDINGS);
+        assertThat(embeddings).isNull();
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testProcessMediaEmbeddings_retryableError() throws Exception {
+        // 1. Insert test image file
+        long genModified = 300L;
+        String fileName = "media_label_test_retry" + System.currentTimeMillis() + ".jpg";
+        long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName,
+                "/storage/emulated/0/DCIM/" + fileName, genModified, null, null);
+        Uri uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId);
+
+        // 2. Insert status row
+        mProcessingHelper.runProcessMetadataLabels();
+
+        // 3. Mock resolver to fail with retryable error
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri, List.of("description"));
+        mProcessingHelper.runProcessImageDescriptions();
+        mMediaLabelResolver.mockGenerateEmbeddingsForMediaFailure(uri, PROCESSING_ERROR_BUSY);
+
+        mockSafetyAnchors();
+
+        // 4. Run processing
+        mProcessingHelper.runProcessMediaEmbeddings();
+
+        // 5. Verify status updated to 1 (failed once, retryable)
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{MEDIA_EMBEDDING_STATUS}, FILE_ID_COLUMN + "=?",
+                    new String[]{String.valueOf(fileId)}, null, null, null)) {
+                assertThat(c.moveToFirst()).isTrue();
+                assertThat(c.getInt(0)).isEqualTo(1); // Retry count incremented to 1
+            }
+            return null;
+        });
+
+        // 6. Verify AppSearch was NOT updated
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(List.of(fileId));
+        assertThat(results).hasSize(1);
+        GenericDocument doc = results.get(0);
+        androidx.appsearch.app.EmbeddingVector[] embeddings = doc.getPropertyEmbeddingArray(
+                MediaItem.PROPERTY_EMBEDDINGS);
+        assertThat(embeddings).isNull();
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testRetryImageDescriptions() throws Exception {
+        // 1. Insert 3 distinct test image files
+        long genModified = 100L;
+
+        // File 1: Will be successfully processed
+        String fileName1 = "image_success_" + System.currentTimeMillis() + ".jpg";
+        long fileId1 = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName1,
+                "/storage/emulated/0/DCIM/" + fileName1, genModified, null, null);
+        Uri uri1 = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId1);
+
+        // File 2: Will encounter a retryable failure (BUSY)
+        String fileName2 = "image_retry_retryable_fail_" + System.currentTimeMillis() + ".jpg";
+        long fileId2 = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName2,
+                "/storage/emulated/0/DCIM/" + fileName2, genModified, null, null);
+        Uri uri2 = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId2);
+
+        // File 3: Will encounter a permanent failure (BAD_DATA)
+        String fileName3 = "image_retry_permanent_fail_" + System.currentTimeMillis() + ".jpg";
+        long fileId3 = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName3,
+                "/storage/emulated/0/DCIM/" + fileName3, genModified, null, null);
+        Uri uri3 = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId3);
+
+        // 2. Run initial metadata processing to establish status table rows for all 3 files
+        mProcessingHelper.runProcessMetadataLabels();
+
+        List<String> testDescriptions = List.of("A sunny beach", "with golden sand");
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri1, testDescriptions);
+        mMediaLabelResolver.mockGenerateImageDescriptionForMediaFailure(
+                uri2, PROCESSING_ERROR_BUSY);
+        mMediaLabelResolver.mockGenerateImageDescriptionForMediaFailure(
+                uri3, PROCESSING_ERROR_BUSY);
+
+        // 3. Run processing for image descriptions
+        mProcessingHelper.runProcessImageDescriptions();
+
+        // 4. Verify SQLite DB statuses are correctly updated for all 3 scenarios
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{FILE_ID_COLUMN, MEDIA_LABEL_STATUS, MEDIA_EMBEDDING_STATUS},
+                    FILE_ID_COLUMN + " IN (?, ?, ?)",
+                    new String[]{String.valueOf(fileId1), String.valueOf(fileId2),
+                            String.valueOf(fileId3)}, /* groupBy */ null, /* having */ null,
+                    /* orderBy */FILE_ID_COLUMN)) {
+                // Validate File 1 (Success)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId1);
+                assertThat(c.getInt(1)).isEqualTo(STATUS_COMPLETED);
+
+                // Validate File 2 (Retryable Failure)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId2);
+                assertThat(c.getInt(1)).isEqualTo(1); // Retries incremented from 0 to 1
+
+                // Validate File 3 (Retryable Failure)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId3);
+                assertThat(c.getInt(1)).isEqualTo(1); // Retries incremented from 0 to 1
+            }
+            return null;
+        });
+
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri2, testDescriptions);
+        mMediaLabelResolver.mockGenerateImageDescriptionForMediaFailure(
+                uri3, PROCESSING_ERROR_REQUEST_NOT_SAFE);
+
+        // 5. Trigger the combined image description retry pipeline
+        mProcessingHelper.runRetryImageDescriptions();
+
+        // 6. Verify SQLite DB statuses are correctly updated for all 3 scenarios
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{FILE_ID_COLUMN, MEDIA_LABEL_STATUS, MEDIA_EMBEDDING_STATUS},
+                    FILE_ID_COLUMN + " IN (?, ?)",
+                    new String[]{String.valueOf(fileId2), String.valueOf(fileId3)},
+                    null, null, FILE_ID_COLUMN)) {
+                // Validate File 2 (Success)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId2);
+                assertThat(c.getInt(1)).isEqualTo(STATUS_COMPLETED);
+
+                // Validate File 3 (Safety Failure)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId3);
+                assertThat(c.getInt(1)).isEqualTo(STATUS_UNSAFE_MEDIA);
+                assertThat(c.getInt(2)).isEqualTo(STATUS_UNSAFE_MEDIA);
+            }
+            return null;
+        });
+
+        // 7. Verify AppSearch is appropriately updated
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(
+                List.of(fileId1, fileId2, fileId3));
+        assertThat(results).hasSize(2);
+
+        for (GenericDocument doc : results) {
+            long fileId = doc.getPropertyLong(MediaItem.PROPERTY_FILE_ID);
+            String actualDescription = doc.getPropertyString(MediaItem.PROPERTY_MEDIA_DESCRIPTION);
+
+            assertThat(fileId).isAnyOf(fileId1, fileId2);
+            assertThat(actualDescription).isEqualTo(String.join(" ", testDescriptions));
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testRetryMediaEmbeddings() throws Exception {
+        // 1. Insert test images
+        long genModified = 300L;
+
+        // File 1: Will be successfully processed
+        String fileName1 = "image_success_" + System.currentTimeMillis() + ".jpg";
+        long fileId1 = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName1,
+                "/storage/emulated/0/DCIM/" + fileName1, genModified, null, null);
+        Uri uri1 = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId1);
+
+        // File 2: Will encounter a retryable failure (BUSY)
+        String fileName2 = "image_retry_retryable_fail_" + System.currentTimeMillis() + ".jpg";
+        long fileId2 = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName2,
+                "/storage/emulated/0/DCIM/" + fileName2, genModified, null, null);
+        Uri uri2 = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId2);
+
+        // File 3: Will encounter a permanent failure (BAD_DATA)
+        String fileName3 = "image_retry_permanent_fail_" + System.currentTimeMillis() + ".jpg";
+        long fileId3 = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName3,
+                "/storage/emulated/0/DCIM/" + fileName3, genModified, null, null);
+        Uri uri3 = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId3);
+
+        // 2. Run initial metadata processing to establish status table rows for all 3 files
+        mProcessingHelper.runProcessMetadataLabels();
+
+        List<String> testDescriptions = List.of("A sunny beach", "with golden sand");
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri1, testDescriptions);
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri2, testDescriptions);
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri3, testDescriptions);
+
+        // 3. Run processing for image descriptions
+        mProcessingHelper.runProcessImageDescriptions();
+
+        mockSafetyAnchors();
+
+        float[] vectorValues = {0.1f, 0.2f, 0.3f};
+        EmbeddingVector testEmbedding = new EmbeddingVector(vectorValues, MODEL_SIG);
+
+        mMediaLabelResolver.mockGenerateEmbeddingsForMedia(uri1, List.of(testEmbedding));
+        mMediaLabelResolver.mockGenerateEmbeddingsForMediaFailure(uri2, PROCESSING_ERROR_BUSY);
+        mMediaLabelResolver.mockGenerateEmbeddingsForMediaFailure(uri3, PROCESSING_ERROR_BUSY);
+
+        mProcessingHelper.runProcessMediaEmbeddings();
+
+        // 4. Verify SQLite DB statuses are correctly updated for all 3 scenarios
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{FILE_ID_COLUMN, MEDIA_EMBEDDING_STATUS},
+                    FILE_ID_COLUMN + " IN (?, ?, ?)",
+                    new String[]{String.valueOf(fileId1), String.valueOf(fileId2),
+                            String.valueOf(fileId3)}, /* groupBy */ null, /* having */ null,
+                    /* orderBy */FILE_ID_COLUMN)) {
+                // Validate File 1 (Success)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId1);
+                assertThat(c.getInt(1)).isEqualTo(STATUS_COMPLETED);
+
+                // Validate File 2 (Retryable Failure)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId2);
+                assertThat(c.getInt(1)).isEqualTo(1); // Retries incremented from 0 to 1
+
+                // Validate File 3 (Retryable Failure)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId3);
+                assertThat(c.getInt(1)).isEqualTo(1); // Retries incremented from 0 to 1
+            }
+            return null;
+        });
+
+
+        mMediaLabelResolver.mockGenerateEmbeddingsForMedia(uri2, List.of(testEmbedding));
+        mMediaLabelResolver.mockGenerateEmbeddingsForMediaFailure(
+                uri3, PROCESSING_ERROR_REQUEST_NOT_SAFE);
+
+        // 5. Trigger the media embeddings retry pipeline
+        mProcessingHelper.runRetryMediaEmbeddings();
+
+        // 6. Verify SQLite DB statuses are correctly updated for all 3 scenarios
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{FILE_ID_COLUMN, MEDIA_LABEL_STATUS, MEDIA_EMBEDDING_STATUS},
+                    FILE_ID_COLUMN + " IN (?, ?)",
+                    new String[]{String.valueOf(fileId2), String.valueOf(fileId3)},
+                    null, null, FILE_ID_COLUMN)) {
+                // Validate File 2 (Success)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId2);
+                assertThat(c.getInt(2)).isEqualTo(STATUS_COMPLETED);
+
+                // Validate File 3 (Safety Failure)
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(fileId3);
+                assertThat(c.getInt(1)).isEqualTo(STATUS_UNSAFE_MEDIA);
+                assertThat(c.getInt(2)).isEqualTo(STATUS_UNSAFE_MEDIA);
+            }
+            return null;
+        });
+
+        // 7. Verify AppSearch is appropriately updated
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(
+                List.of(fileId1, fileId2, fileId3));
+        assertThat(results).hasSize(2);
+
+        for (GenericDocument doc : results) {
+            long fileId = doc.getPropertyLong(MediaItem.PROPERTY_FILE_ID);
+            androidx.appsearch.app.EmbeddingVector[] embeddings = doc.getPropertyEmbeddingArray(
+                    MediaItem.PROPERTY_EMBEDDINGS);
+            assertThat(embeddings).isNotNull();
+            assertThat(embeddings).hasLength(1);
+
+            assertThat(fileId).isAnyOf(fileId1, fileId2);
+
+            float[] actualValues = embeddings[0].getValues();
+            assertThat(actualValues.length).isEqualTo(vectorValues.length);
+            for (int i = 0; i < vectorValues.length; i++) {
+                assertEquals(vectorValues[i], actualValues[i], 0.001f);
+            }
+            assertThat(embeddings[0].getModelSignature()).isEqualTo(MODEL_SIG);
+        }
+    }
+
 
     @Test
     public void testDeleteStaleRowsFromAppSearch() throws Exception {
@@ -331,25 +734,66 @@ public class ProcessingHelperTest {
     }
 
     @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testDeleteStaleRowsFromAppSearch_doesNotDeleteSafetyAnchors() throws Exception {
+        mockSafetyAnchors();
+
+        // Initialize safety anchors in AppSearch
+        mProcessingHelper.maybeInitializeSafetyAnchors();
+
+        // Verify that all anchors exist initially
+        List<Long> anchorIds = new ArrayList<>(SAFETY_ANCHORS.keySet());
+        List<GenericDocument> initialAnchors = mAppSearchDbManager
+                .getDocumentsByFileIds(anchorIds);
+        assertThat(initialAnchors).hasSize(SAFETY_ANCHORS.size());
+
+        // Insert one real file and index it in AppSearch
+        long genModified = 100L;
+        long fileIdToDelete = insertFile(FileColumns.MEDIA_TYPE_IMAGE, "delete.jpg",
+                "/storage/emulated/0/DCIM/delete.jpg", genModified, null, null);
+        mProcessingHelper.processMetadataLabels();
+
+        // Remove the real file from SQLite files table to make it stale
+        mDatabaseHelper.runWithTransaction((db) -> {
+            return db.delete(MediaStore.Files.TABLE, FileColumns._ID + "=?",
+                    new String[]{String.valueOf(fileIdToDelete)});
+        });
+
+        // Run the cleanup method
+        mProcessingHelper.deleteStaleRowsFromAppSearch();
+
+        // Verify results
+        // Safety anchors must remain completely untouched
+        List<GenericDocument> finalAnchors = mAppSearchDbManager
+                .getDocumentsByFileIds(anchorIds);
+        assertThat(finalAnchors).hasSize(SAFETY_ANCHORS.size());
+
+        // The stale real file must be successfully deleted
+        List<GenericDocument> staleFileDocs = mAppSearchDbManager.getDocumentsByFileIds(
+                List.of(fileIdToDelete));
+        assertThat(staleFileDocs).isEmpty();
+    }
+
+    @Test
     public void testEnforceDocumentLimit_deletesOldestDocuments() throws Exception {
+        // Insert 1500 documents in AppSearchDb
         int totalDocs = 1500;
         int limit = 500;
         int expectedDocsToDelete = totalDocs - limit;
 
+        long genModified = 200L;
+
         List<Long> expectedIds = new ArrayList<>();
         for (int i = 1; i <= totalDocs; i++) {
-            long genModified = i;
             long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, "img" + i + ".jpg",
                     "/storage/emulated/0/DCIM/img" + i + ".jpg", genModified,
                     /* lat */ null, /* lon */ null);
             if (i > expectedDocsToDelete) {
                 expectedIds.add(fileId);
             }
-
-            if (i % METADATA_INSERTION_BATCH_SIZE == 0) {
-                mProcessingHelper.processMetadataLabels();
-            }
         }
+
+        mProcessingHelper.runProcessMetadataLabels();
 
         // Verify initial state
         List<Long> allIdsBefore = new ArrayList<>(mAppSearchDbManager.getAllFileIds());
@@ -368,7 +812,7 @@ public class ProcessingHelperTest {
         List<Long> allRemainingIdsInProcessingTable = new ArrayList<>();
         mDatabaseHelper.runWithoutTransaction((db) -> {
             try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
-                    new String[]{MediaProcessingStatus.FILE_ID_COLUMN},
+                    new String[]{FILE_ID_COLUMN},
                     /* selection */ null, /* selectionArg */ null,
                     /* groupBy */ null, /* having */ null, /* orderBy */ null)) {
                 while (c.moveToNext()) {
@@ -382,9 +826,169 @@ public class ProcessingHelperTest {
         assertThat(allRemainingIdsInProcessingTable).containsExactlyElementsIn(expectedIds);
     }
 
+    @Test
+    public void testResetProcessingStateOnLocaleChange() {
+        // Setup: Insert some rows into MEDIA_PROCESSING_STATUS_TABLE with STATUS_COMPLETED
+        mDatabaseHelper.runWithTransaction((db) -> {
+            ContentValues values1 = new ContentValues();
+            values1.put(FILE_ID_COLUMN, 1L);
+            values1.put(GEN_MODIFIED, 50);
+            values1.put(METADATA_LABEL_STATUS, STATUS_COMPLETED);
+            db.insert(MEDIA_PROCESSING_STATUS_TABLE, null, values1);
+
+            ContentValues values2 = new ContentValues();
+            values2.put(FILE_ID_COLUMN, 2L);
+            values2.put(GEN_MODIFIED, 51);
+            values2.put(METADATA_LABEL_STATUS, STATUS_COMPLETED);
+            db.insert(MEDIA_PROCESSING_STATUS_TABLE, null, values2);
+            return null;
+        });
+
+        SharedPreferences prefs = mIsolatedContext.getSharedPreferences(MEDIAPROVIDER_PREFS,
+                Context.MODE_PRIVATE);
+        prefs.edit().putLong(LAST_GEN_MODIFIED_WITH_METADATA_LABEL, 100L).apply();
+
+        // Verify initial state
+        verifyStatus(STATUS_COMPLETED);
+        assertThat(prefs.getLong(LAST_GEN_MODIFIED_WITH_METADATA_LABEL, -1L)).isEqualTo(100L);
+
+        ProcessingUtils.resetProcessingStateOnLocaleChange(mIsolatedContext, mDatabaseHelper);
+
+        // Check database rows are STATUS_UNPROCESSED and shared preference is reset to 0
+        verifyStatus(STATUS_UNPROCESSED);
+        assertThat(prefs.getLong(LAST_GEN_MODIFIED_WITH_METADATA_LABEL, -1L)).isEqualTo(0L);
+    }
+
+    @Test
+    public void testResetProcessingStateOnLocaleChange_excludesUnsafeMedia() {
+        // Setup: Insert one COMPLETED row and one UNSAFE row
+        mDatabaseHelper.runWithTransaction((db) -> {
+            ContentValues values1 = new ContentValues();
+            values1.put(FILE_ID_COLUMN, 1L);
+            values1.put(GEN_MODIFIED, 50);
+            values1.put(METADATA_LABEL_STATUS, STATUS_COMPLETED);
+            db.insert(MEDIA_PROCESSING_STATUS_TABLE, null, values1);
+
+            ContentValues values2 = new ContentValues();
+            values2.put(FILE_ID_COLUMN, 2L);
+            values2.put(GEN_MODIFIED, 51);
+            values2.put(METADATA_LABEL_STATUS, STATUS_UNSAFE_MEDIA);
+            db.insert(MEDIA_PROCESSING_STATUS_TABLE, null, values2);
+            return null;
+        });
+
+        ProcessingUtils.resetProcessingStateOnLocaleChange(mIsolatedContext, mDatabaseHelper);
+
+        // Verify: Row 1 is reset to STATUS_UNPROCESSED, Row 2 remains STATUS_UNSAFE_MEDIA
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{FILE_ID_COLUMN, METADATA_LABEL_STATUS}, null,
+                    null, null, null, FILE_ID_COLUMN + " ASC")) {
+                assertThat(c.moveToFirst()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(1L);
+                assertThat(c.getInt(1)).isEqualTo(STATUS_UNPROCESSED);
+
+                assertThat(c.moveToNext()).isTrue();
+                assertThat(c.getLong(0)).isEqualTo(2L);
+                assertThat(c.getInt(1)).isEqualTo(STATUS_UNSAFE_MEDIA);
+            }
+            return null;
+        });
+    }
+
+    private void verifyStatus(int expectedStatus) {
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{METADATA_LABEL_STATUS}, /* selection */ null,
+                    /* selectionArgs */ null, /* groupBy */ null, /* having */ null,
+                    /* orderBy */ null)) {
+                while (c.moveToNext()) {
+                    assertEquals(expectedStatus, c.getInt(0));
+                }
+            }
+            return null;
+        });
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testProcessMediaEmbeddings_noAppSearchDescription_skipsProcessing()
+            throws Exception {
+        long genModified = 300L;
+        String fileName = "media_label_no_desc_" + System.currentTimeMillis() + ".jpg";
+        long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName,
+                "/storage/emulated/0/DCIM/" + fileName, genModified, null, null);
+        Uri uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId);
+
+        mProcessingHelper.runProcessMetadataLabels();
+
+        float[] vectorValues = {0.1f, 0.2f, 0.3f};
+        EmbeddingVector testEmbedding = new EmbeddingVector(vectorValues, MODEL_SIG);
+        mMediaLabelResolver.mockGenerateEmbeddingsForMedia(uri, List.of(testEmbedding));
+        mockSafetyAnchors();
+
+        mProcessingHelper.runProcessMediaEmbeddings();
+
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{MEDIA_EMBEDDING_STATUS}, FILE_ID_COLUMN + "=?",
+                    new String[]{String.valueOf(fileId)}, null, null, null)) {
+                assertThat(c.moveToFirst()).isTrue();
+                assertThat(c.getInt(0)).isNotEqualTo(STATUS_COMPLETED);
+            }
+            return null;
+        });
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testMediaProcessing_exceedsMaxBatchSize() throws Exception {
+        long genModified = 400L;
+        int fileCount = AppSearchDbManager.MAX_BULK_OPERATIONS_SIZE * 2;
+
+        String testDescription = "A test description for item ";
+        float[] vectorValues = {0.1f, 0.2f, 0.3f};
+        EmbeddingVector testEmbedding = new EmbeddingVector(vectorValues, MODEL_SIG);
+
+        for (int i = 1; i <= fileCount; i++) {
+            String fileName = "bulk_test_" + i + "_" + System.currentTimeMillis() + ".jpg";
+            long fileId = insertFile(FileColumns.MEDIA_TYPE_IMAGE, fileName,
+                    "/storage/emulated/0/DCIM/" + fileName, genModified, null, null);
+            Uri uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId);
+            mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri,
+                    List.of(testDescription + i));
+            mMediaLabelResolver.mockGenerateEmbeddingsForMedia(uri, List.of(testEmbedding));
+        }
+
+        // Run metadata processing
+        mProcessingHelper.runProcessMetadataLabels();
+
+        // Run media labels (image descriptions) processing
+        mProcessingHelper.runProcessImageDescriptions();
+
+        mockSafetyAnchors();
+
+        // Run media embeddings processing
+        mProcessingHelper.runProcessMediaEmbeddings();
+
+        // Verify that all files have completed both metadata and media label processing
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            String selection = METADATA_LABEL_STATUS + " = " + STATUS_COMPLETED
+                    + " AND " + MEDIA_LABEL_STATUS + " = " + STATUS_COMPLETED
+                    + " AND " + MEDIA_EMBEDDING_STATUS + " = " + STATUS_COMPLETED
+                    + " AND " + GEN_MODIFIED + " = " + genModified;
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE, new String[]{FILE_ID_COLUMN},
+                    selection, /* selectionArgs */ null, /* groupBy */ null,
+                    /* having */ null, /* orderBy */ null)) {
+                assertThat(c.getCount()).isEqualTo(fileCount);
+            }
+
+            return null;
+        });
+    }
 
     /**
-     * Helper to insert a file into the real (isolated) SQLute DV
+     * Helper to insert a file into the SQLite DB
      */
     private long insertFile(int mediaType, String displayName, String data, long genModified,
             Double lat, Double lon) {
@@ -396,7 +1000,8 @@ public class ProcessingHelperTest {
             values.put(FileColumns.RELATIVE_PATH, "DCIM/");
             values.put(FileColumns.GENERATION_MODIFIED, genModified);
             values.put(FileColumns.DATE_TAKEN, System.currentTimeMillis());
-            values.put(FileColumns.MIME_TYPE, "image/jpeg");
+            values.put(FileColumns.MIME_TYPE,
+                    mediaType == FileColumns.MEDIA_TYPE_VIDEO ? "video/mp4" : "image/jpeg");
             values.put(FileColumns.VOLUME_NAME, "external_primary");
             values.put(FileColumns.IS_PENDING, 0);
             values.put(FileColumns.IS_TRASHED, 0);
@@ -410,10 +1015,83 @@ public class ProcessingHelperTest {
         });
     }
 
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testProcessVideoFiles() throws Exception {
+        // 1. Insert test video file
+        long genModified = 100L;
+        String fileName = "video_test_" + System.currentTimeMillis() + ".mp4";
+        long fileId = insertFile(FileColumns.MEDIA_TYPE_VIDEO, fileName,
+                "/storage/emulated/0/DCIM/" + fileName, genModified, null, null);
+        Uri uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, fileId);
+
+        // 2. Run metadata processing
+        mProcessingHelper.runProcessMetadataLabels();
+
+        // 3. Mock resolver response for video descriptions
+        List<String> testDescriptions = List.of("A dog", "running");
+        mMediaLabelResolver.mockGenerateImageDescriptionForMedia(uri, testDescriptions);
+
+        // 4. Run image description processing
+        mProcessingHelper.runProcessImageDescriptions();
+
+        // 5. Mock resolver response for video embeddings
+        float[] vectorValues = {0.1f, 0.2f, 0.3f};
+        EmbeddingVector testEmbedding = new EmbeddingVector(vectorValues, MODEL_SIG);
+        mMediaLabelResolver.mockGenerateEmbeddingsForMedia(uri, List.of(testEmbedding));
+
+        mockSafetyAnchors();
+
+        // 6. Run embeddings processing
+        mProcessingHelper.runProcessMediaEmbeddings();
+
+        // 7. Verify final DB statuses and AppSearch document
+        mDatabaseHelper.runWithoutTransaction((db) -> {
+            try (Cursor c = db.query(MEDIA_PROCESSING_STATUS_TABLE,
+                    new String[]{METADATA_LABEL_STATUS, MEDIA_LABEL_STATUS, MEDIA_EMBEDDING_STATUS},
+                    FILE_ID_COLUMN + "=?", new String[]{String.valueOf(fileId)},
+                    /*groupBy*/ null, /*having*/ null, /*orderBy*/ null)) {
+                assertThat(c.moveToFirst()).isTrue();
+                assertThat(c.getInt(0)).isEqualTo(STATUS_COMPLETED); // metadata status
+                assertThat(c.getInt(1)).isEqualTo(STATUS_COMPLETED); // media label status
+                assertThat(c.getInt(2)).isEqualTo(STATUS_COMPLETED); // media embedding status
+            }
+            return null;
+        });
+
+        List<GenericDocument> results = mAppSearchDbManager.getDocumentsByFileIds(List.of(fileId));
+        assertThat(results).hasSize(1);
+        GenericDocument doc = results.get(0);
+
+        // Verify Metadata label
+        String extractedMetadata = doc.getPropertyString(MediaItem.PROPERTY_METADATA_EXTRACTED);
+        assertThat(extractedMetadata).contains("video_test");
+
+        // Verify Description
+        String actualDescription = doc.getPropertyString(MediaItem.PROPERTY_MEDIA_DESCRIPTION);
+        assertThat(actualDescription).isEqualTo(String.join(" ", testDescriptions));
+
+        // Verify Embeddings
+        androidx.appsearch.app.EmbeddingVector[] embeddings = doc.getPropertyEmbeddingArray(
+                MediaItem.PROPERTY_EMBEDDINGS);
+        assertThat(embeddings).isNotNull();
+        assertThat(embeddings).hasLength(1);
+        assertThat(embeddings[0].getValues()).isEqualTo(vectorValues);
+    }
+
     private void deleteAllAppSearchDocuments() throws Exception {
         SearchSpec searchSpec = new SearchSpec.Builder()
                 .addFilterNamespaces(AppSearchDbManager.NAMESPACE).build();
 
         mAppSearchDbManager.deleteDocuments(/* query */ "", searchSpec);
+    }
+
+    private void mockSafetyAnchors() {
+        // Mock the resolver to return an embedding for each anchor text
+        for (Map.Entry<Long, String> entry : SAFETY_ANCHORS.entrySet()) {
+            float[] vector = {0.1f};
+            mMediaLabelResolver.mockGenerateEmbeddingForText(entry.getValue(),
+                    List.of(new androidx.appsearch.app.EmbeddingVector(vector, MODEL_SIG)));
+        }
     }
 }

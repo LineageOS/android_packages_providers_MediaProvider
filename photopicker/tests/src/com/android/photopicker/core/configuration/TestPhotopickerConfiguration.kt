@@ -18,6 +18,7 @@ package com.android.photopicker.core.configuration
 
 import android.content.Intent
 import android.media.ApplicationMediaCapabilities
+import android.widget.photopicker.EmbeddedPhotoPickerUiCustomizationParams
 import android.widget.photopicker.PhotoPickerSelectionParams
 import android.widget.photopicker.PhotoPickerUiCustomizationParams
 import com.android.photopicker.core.events.generatePickerSessionId
@@ -80,6 +81,9 @@ class TestPhotopickerConfiguration {
         private var startDestination: PhotopickerDestinations = PhotopickerDestinations.DEFAULT
         private var uiCustomizationParams: PhotoPickerUiCustomizationParams? = null
         private var selectionParams: PhotoPickerSelectionParams? = null
+        private var embeddedCollapsedModeScrollingEnabled: Boolean = false
+        private var embeddedUiCustomizationParams: EmbeddedPhotoPickerUiCustomizationParams? = null
+        private var locationMetadataAccessRequested: Boolean = false
 
         fun action(value: String) = apply { this.action = value }
 
@@ -123,6 +127,19 @@ class TestPhotopickerConfiguration {
             this.selectionParams = value
         }
 
+        fun embeddedCollapsedModeScrollingEnabled(value: Boolean) = apply {
+            this.embeddedCollapsedModeScrollingEnabled = value
+        }
+
+        fun embeddedUiCustomizationParams(value: EmbeddedPhotoPickerUiCustomizationParams?) =
+            apply {
+                this.embeddedUiCustomizationParams = value
+            }
+
+        fun locationMetadataAccessRequested(value: Boolean) = apply {
+            this.locationMetadataAccessRequested = value
+        }
+
         fun build(): PhotopickerConfiguration {
             return PhotopickerConfiguration(
                 action = action,
@@ -141,6 +158,9 @@ class TestPhotopickerConfiguration {
                 startDestination = startDestination,
                 uiCustomizationParams = uiCustomizationParams,
                 selectionParams = selectionParams,
+                embeddedCollapsedModeScrollingEnabled = embeddedCollapsedModeScrollingEnabled,
+                embeddedUiCustomizationParams = embeddedUiCustomizationParams,
+                locationMetadataAccessRequested = locationMetadataAccessRequested,
             )
         }
     }

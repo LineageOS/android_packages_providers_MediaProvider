@@ -17,6 +17,7 @@
 package android.widget.photopicker;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.Log;
@@ -42,6 +43,9 @@ import java.util.Locale;
 @FlaggedApi(Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API)
 public final class PhotoPickerSelectionParams implements Parcelable {
     private static final String TAG = "PhotoPickerSelectionParams";
+
+    @Hide
+    public static final long UNSET_PARAM = -1L;
 
     private final long mMaxMediaItemSizeInBytes;
     @Nullable
@@ -77,12 +81,12 @@ public final class PhotoPickerSelectionParams implements Parcelable {
      */
     private PhotoPickerSelectionParams(Parcel in) {
         mMaxMediaItemSizeInBytes = in.readLong();
-        long maxDurationSeconds = in.readLong();
-        mMaxVideoDuration = maxDurationSeconds == -1
-                ? null : Duration.ofSeconds(maxDurationSeconds);
-        long minDurationSeconds = in.readLong();
-        mMinVideoDuration = minDurationSeconds == -1
-                ? null : Duration.ofSeconds(minDurationSeconds);
+        long maxDurationNanos = in.readLong();
+        mMaxVideoDuration = maxDurationNanos == UNSET_PARAM
+                ? null : Duration.ofNanos(maxDurationNanos);
+        long minDurationNanos = in.readLong();
+        mMinVideoDuration = minDurationNanos == UNSET_PARAM
+                ? null : Duration.ofNanos(minDurationNanos);
         mMaxMediaItemResolutionInPixels = in.readLong();
         mMinMediaItemResolutionInPixels = in.readLong();
         List<String> mimeTypes = new ArrayList<>();
@@ -96,9 +100,9 @@ public final class PhotoPickerSelectionParams implements Parcelable {
     public void writeToParcel(@NonNull Parcel dest, int flags) {
         dest.writeLong(mMaxMediaItemSizeInBytes);
         dest.writeLong(mMaxVideoDuration != null
-                ? mMaxVideoDuration.toSeconds() : -1);
+                ? mMaxVideoDuration.toNanos() : UNSET_PARAM);
         dest.writeLong(mMinVideoDuration != null
-                ? mMinVideoDuration.toSeconds() : -1);
+                ? mMinVideoDuration.toNanos() : UNSET_PARAM);
         dest.writeLong(mMaxMediaItemResolutionInPixels);
         dest.writeLong(mMinMediaItemResolutionInPixels);
         dest.writeStringList(mMimeTypes);
@@ -213,13 +217,13 @@ public final class PhotoPickerSelectionParams implements Parcelable {
      */
     public static final class Builder {
 
-        private long mMaxMediaItemSizeInBytes = -1;
+        private long mMaxMediaItemSizeInBytes = UNSET_PARAM;
         @Nullable private Duration mMaxVideoDuration = null;
         @Nullable private Duration mMinVideoDuration = null;
-        private long mMaxMediaItemResolutionInPixels = -1;
-        private long mMinMediaItemResolutionInPixels = -1;
+        private long mMaxMediaItemResolutionInPixels = UNSET_PARAM;
+        private long mMinMediaItemResolutionInPixels = UNSET_PARAM;
         private List<String> mMimeTypes = new ArrayList<>();
-        private long mMaxSelectionBatchSizeInBytes = -1;
+        private long mMaxSelectionBatchSizeInBytes = UNSET_PARAM;
 
         public Builder() {
         }
@@ -256,7 +260,7 @@ public final class PhotoPickerSelectionParams implements Parcelable {
          */
         @NonNull
         public Builder clearMaxMediaItemSize() {
-            mMaxMediaItemSizeInBytes = -1;
+            mMaxMediaItemSizeInBytes = UNSET_PARAM;
             return this;
         }
 
@@ -377,7 +381,7 @@ public final class PhotoPickerSelectionParams implements Parcelable {
          */
         @NonNull
         public Builder clearMaxMediaItemResolution() {
-            mMaxMediaItemResolutionInPixels = -1;
+            mMaxMediaItemResolutionInPixels = UNSET_PARAM;
             return this;
         }
 
@@ -416,7 +420,7 @@ public final class PhotoPickerSelectionParams implements Parcelable {
          */
         @NonNull
         public Builder clearMinMediaItemResolution() {
-            mMinMediaItemResolutionInPixels = -1;
+            mMinMediaItemResolutionInPixels = UNSET_PARAM;
             return this;
         }
 
@@ -507,7 +511,7 @@ public final class PhotoPickerSelectionParams implements Parcelable {
          */
         @NonNull
         public Builder clearMaxSelectionBatchSize() {
-            mMaxSelectionBatchSizeInBytes = -1;
+            mMaxSelectionBatchSizeInBytes = UNSET_PARAM;
             return this;
         }
 
@@ -543,7 +547,7 @@ public final class PhotoPickerSelectionParams implements Parcelable {
          * @param param the set of param whose minimum and maximum values are being validated
          */
         private void validateMinMax(long minValue, long maxValue, @NonNull String param) {
-            if (minValue != -1 && maxValue != -1 && minValue > maxValue) {
+            if (minValue != UNSET_PARAM && maxValue != UNSET_PARAM && minValue > maxValue) {
                 throw new IllegalArgumentException(String.format(
                         Locale.ROOT,
                         "Min %s cannot be greater than the max %s.",

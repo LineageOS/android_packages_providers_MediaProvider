@@ -21,18 +21,61 @@ import static com.android.providers.media.util.MimeUtils.isVideoMimeType;
 
 import android.content.Intent;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * Utility class for various mime filter checks.
  */
 public class MimeFilterUtils {
+    public static final String DELIMITER = ";";
+
+    /**
+     * Serializes a list of MIME types into a single lowercase, semicolon-delimited, and sorted
+     * string. Returns an empty string "" if the input is null or empty (representing no MIME
+     * filters). Empty string serialization is used to ensure SQLite UNIQUE constraints function
+     * correctly and allow simple parameterized queries.
+     *
+     * @param mimeTypes the list of MIME types to serialize, can be null or empty
+     */
+    @NonNull
+    public static String getMimeTypeFilterString(@Nullable List<String> mimeTypes) {
+        if (mimeTypes == null || mimeTypes.isEmpty()) {
+            return "";
+        }
+        List<String> sortedMimeTypes = new ArrayList<>();
+        for (String mimeType : mimeTypes) {
+            if (mimeType != null) {
+                sortedMimeTypes.add(mimeType.toLowerCase(Locale.ROOT));
+            }
+        }
+        sortedMimeTypes.sort(Comparator.naturalOrder());
+        return String.join(DELIMITER, sortedMimeTypes);
+    }
+
+    /**
+     * Converts a string of semicolon-delimited mime types to a list.
+     * If the input is null or empty, returns null.
+     *
+     * @param rawMimeTypes the semicolon-delimited string of MIME types, can be null or empty
+     */
+    @Nullable
+    public static List<String> getMimeTypesAsList(@Nullable String rawMimeTypes) {
+        if (rawMimeTypes == null || rawMimeTypes.trim().isEmpty()) {
+            return null;
+        }
+        return Arrays.asList(rawMimeTypes.split(DELIMITER));
+    }
 
     /**
      * Checks if mime type filters set via {@link Intent#setType(String)} and
      * {@link Intent#EXTRA_MIME_TYPES} on the intent requires more than media items.
-     *
-     * Note: TODO(b/224756380): Returns true if there are more than 1 mime type filters.
      *
      * @param intent the intent to check mimeType filters of
      */

@@ -53,6 +53,7 @@ import static com.android.providers.media.util.FileUtils.isDirectoryHidden;
 import static com.android.providers.media.util.FileUtils.isExternalMediaDirectory;
 import static com.android.providers.media.util.FileUtils.isFileHidden;
 import static com.android.providers.media.util.FileUtils.isObbOrChildRelativePath;
+import static com.android.providers.media.util.FileUtils.isRestrictedSystemPath;
 import static com.android.providers.media.util.FileUtils.isTrashedFileInTrashDirectory;
 import static com.android.providers.media.util.FileUtils.toFuseFile;
 import static com.android.providers.media.util.FileUtils.translateModeAccessToPosix;
@@ -71,6 +72,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import android.annotation.Nullable;
 import android.content.ContentValues;
 import android.os.Build;
 import android.os.Environment;
@@ -360,14 +362,41 @@ public class FileUtilsTest {
     @Test
     public void testTrimFilename() throws Exception {
         assertEquals("short.txt", FileUtils.trimFilename("short.txt", 16));
-        assertEquals("extrem...eme.txt", FileUtils.trimFilename("extremelylongfilename.txt", 16));
+        assertEquals("extreme...me.txt", FileUtils.trimFilename("extremelylongfilename.txt", 16));
 
         final String unicode = "a\u03C0\u03C0\u03C0\u03C0z";
         assertEquals("a\u03C0\u03C0\u03C0\u03C0z", FileUtils.trimFilename(unicode, 10));
         assertEquals("a\u03C0...\u03C0z", FileUtils.trimFilename(unicode, 9));
-        assertEquals("a...\u03C0z", FileUtils.trimFilename(unicode, 8));
-        assertEquals("a...\u03C0z", FileUtils.trimFilename(unicode, 7));
+        assertEquals("a\u03C0...z", FileUtils.trimFilename(unicode, 8));
+        assertEquals("a\u03C0...z", FileUtils.trimFilename(unicode, 7));
         assertEquals("a...z", FileUtils.trimFilename(unicode, 6));
+    }
+
+    @Test
+    public void testTrimFilename_extremeSmallMaxBytes() throws Exception {
+        // When maxBytes is 2 or less, subtracting 3 for the "..." makes it negative,
+        // which should result in exactly "..." being returned.
+        assertEquals("...", FileUtils.trimFilename("abcdefgh", 2));
+        assertEquals("...", FileUtils.trimFilename("abcdefgh", 1));
+        assertEquals("...", FileUtils.trimFilename("abcdefgh", 0));
+        assertEquals("...", FileUtils.trimFilename("abcdefgh", -1));
+        assertEquals("...", FileUtils.trimFilename("", -1));
+        assertEquals("", FileUtils.trimFilename("", 0));
+    }
+
+    @Test
+    public void testTrimFilename_surrogatePairs() throws Exception {
+        // "a😀😀b" consists of 'a' (1 byte), two emojis (4 bytes each),
+        // and 'b' (1 byte) = 10 bytes total.
+        final String emoji = "a\uD83D\uDE00\uD83D\uDE00b";
+        assertEquals("a\uD83D\uDE00\uD83D\uDE00b", FileUtils.trimFilename(emoji, 10));
+        // maxBytes = 9 -> target 6 bytes. Drops the partial emoji completely to
+        // preserve string integrity.
+        assertEquals("a...b", FileUtils.trimFilename(emoji, 9));
+        assertEquals("a...b", FileUtils.trimFilename(emoji, 8));
+        // maxBytes = 7 -> target 4 bytes. Keeps "a" (1 byte) and "b" (1 byte) = 2 bytes.
+        assertEquals("a...b", FileUtils.trimFilename(emoji, 7));
+        assertEquals("...c", FileUtils.trimFilename("\uD83D\uDE00accc", 7));
     }
 
     @Test
@@ -1133,6 +1162,57 @@ public class FileUtilsTest {
     }
 
     @Test
+    public void testExtractPathOwnerPackageName_emptyVolume() {
+        // Reject empty volume segment
+        assertThat(extractPathOwnerPackageName("/storage//0/Android/data/foo")).isNull();
+        assertThat(extractPathOwnerPackageName("/storage///Android/data/foo")).isNull();
+    }
+
+    @Test
+    public void testExtractPathOwnerPackageName_noUserId() {
+        assertThat(extractPathOwnerPackageName("/storage/emulated/Android/data/foo"))
+                .isEqualTo("foo");
+        assertThat(extractPathOwnerPackageName("/storage/ABCD-1234/Android/data/foo"))
+                .isEqualTo("foo");
+    }
+
+    @Test
+    public void testExtractPathOwnerPackageName_crossUser() {
+        // Test with crossUserRoot = "AppClone"
+        assertThat(FileUtils.extractPathOwnerPackageNameOptimized(
+                "/storage/emulated/0/AppClone/Android/data/foo", "AppClone")).isEqualTo("foo");
+
+        // Test with crossUserRoot = "AppClone" case insensitivity
+        assertThat(FileUtils.extractPathOwnerPackageNameOptimized(
+                "/storage/emulated/0/appclone/Android/data/foo", "AppClone")).isEqualTo("foo");
+
+        // Partial match of crossUserRoot should not match
+        assertThat(FileUtils.extractPathOwnerPackageNameOptimized(
+                "/storage/emulated/0/AppCloneSuffix/Android/data/foo", "AppClone")).isNull();
+
+        // Match of crossUserRoot but not followed by '/'
+        assertThat(FileUtils.extractPathOwnerPackageNameOptimized(
+                "/storage/emulated/0/AppCloneAndroid/data/foo", "AppClone")).isNull();
+
+        // No crossUserRoot in path, should still match normally
+        assertThat(FileUtils.extractPathOwnerPackageNameOptimized(
+                "/storage/emulated/0/Android/data/foo", "AppClone")).isEqualTo("foo");
+    }
+
+    @Test
+    public void testExtractPathOwnerPackageName_malformed() {
+        assertThat(extractPathOwnerPackageName("/storage/emulated/0/Android/data/")).isNull();
+        assertThat(extractPathOwnerPackageName("/storage/emulated/0/Android/data/foo/"))
+                .isEqualTo("foo");
+        assertThat(extractPathOwnerPackageName("/storage/emulated/0/Android/data/foo/bar"))
+                .isEqualTo("foo");
+        assertThat(extractPathOwnerPackageName("/storage/emulated/0/")).isNull();
+        assertThat(extractPathOwnerPackageName("/storage/")).isNull();
+        assertThat(extractPathOwnerPackageName("")).isNull();
+        assertThat(extractPathOwnerPackageName(null)).isNull();
+    }
+
+    @Test
     public void testExtractOwnerPackageNameFromRelativePath() {
         assertThat(extractOwnerPackageNameFromRelativePath("Android/data/foo")).isEqualTo("foo");
         assertThat(extractOwnerPackageNameFromRelativePath("Android/obb/foo")).isEqualTo("foo");
@@ -1200,6 +1280,46 @@ public class FileUtilsTest {
         assertThat(isObbOrChildRelativePath("Pictures/")).isFalse();
         assertThat(isObbOrChildRelativePath("Android/obbfoo")).isFalse();
         assertThat(isObbOrChildRelativePath("Android/data")).isFalse();
+    }
+
+    @Test
+    public void testIsRestrictedSystemPath() {
+        assertThat(isRestrictedSystemPath(new File("/storage/emulated/0/Android/data"))).isTrue();
+        assertThat(isRestrictedSystemPath(new File("/storage/emulated/0/Android/obb"))).isTrue();
+        assertThat(
+                isRestrictedSystemPath(new File("/storage/emulated/0/Android/sandbox"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/Android/data/com.example/files/foo.txt"))).isTrue();
+        assertThat(isRestrictedSystemPath(new File("/storage/emulated/0/.transforms"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/.transforms/hello.jpeg"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/.picker_transcoded"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/.picker_transcoded/foo.mp4"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/.trash-storage"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/.trash-storage/foo.jpg"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/Pictures/.thumbnails"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/Pictures/.thumbnails/foo.jpg"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/Movies/.thumbnails/foo.jpg"))).isTrue();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/Music/.thumbnails/foo.jpg"))).isTrue();
+
+        assertThat(
+                isRestrictedSystemPath(new File("/storage/emulated/0/Pictures/foo.jpg"))).isFalse();
+        assertThat(
+                isRestrictedSystemPath(new File("/storage/emulated/0/Download/foo.txt"))).isFalse();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/Android/media/com.example/foo.mp4"))).isFalse();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/Pictures/.thumbnails_backup/foo.jpg"))).isFalse();
+        assertThat(isRestrictedSystemPath(
+                new File("/storage/emulated/0/My.transforms.folder/foo.jpg"))).isFalse();
     }
 
     private File getNewDirInDownload(String name) {
@@ -1342,6 +1462,45 @@ public class FileUtilsTest {
         assertEquals("foo.jpg", values.getAsString(MediaColumns.DISPLAY_NAME));
         assertTrue(values.containsKey(MediaColumns.BUCKET_DISPLAY_NAME));
         assertNull(values.get(MediaColumns.BUCKET_DISPLAY_NAME));
+    }
+
+    @Test
+    public void testComputeValuesFromData_validTrashedFile_recognizedAsTrashed() {
+        assertComputedTrashValues(
+                "/storage/emulated/0/Pictures/.trashed-1577836800-photo.jpg",
+                /* expectedIsTrashed */ 1,
+                /* expectedDateExpires */ 1577836800L,
+                /* expectedDisplayName */ "photo.jpg");
+    }
+
+    @Test
+    public void testComputeValuesFromData_invalidTrashedFile_pathTraversalBlocked() {
+        assertComputedTrashValues(
+                "/storage/emulated/0/Pictures/.trashed-1577836800-..",
+                /* expectedIsTrashed */ 0,
+                /* expectedDateExpires */ null,
+                /* expectedDisplayName */ ".trashed-1577836800-..");
+
+        assertComputedTrashValues(
+                "/storage/emulated/0/Pictures/.trashed-1577836800-.",
+                /* expectedIsTrashed */ 0,
+                /* expectedDateExpires */ null,
+                /* expectedDisplayName */ ".trashed-1577836800-.");
+    }
+
+    private static void assertComputedTrashValues(String dataPath, int expectedIsTrashed,
+            @Nullable Long expectedDateExpires, String expectedDisplayName) {
+        final ContentValues values = new ContentValues();
+        values.put(MediaColumns.DATA, dataPath);
+        FileUtils.computeValuesFromData(values, /* isForFuse */ false);
+
+        assertEquals(expectedIsTrashed, (int) values.getAsInteger(MediaColumns.IS_TRASHED));
+        if (expectedDateExpires != null) {
+            assertEquals(expectedDateExpires, values.getAsLong(MediaColumns.DATE_EXPIRES));
+        } else {
+            assertNull(values.get(MediaColumns.DATE_EXPIRES));
+        }
+        assertEquals(expectedDisplayName, values.getAsString(MediaColumns.DISPLAY_NAME));
     }
 
     @Test

@@ -20,6 +20,7 @@ import static com.android.providers.media.DefaultSearchMediaServiceTest.EMBEDDIN
 import static com.android.providers.media.DefaultSearchMediaServiceTest.MODEL_SIG;
 
 import android.content.Context;
+import android.os.CancellationSignal;
 
 import androidx.appsearch.app.EmbeddingVector;
 
@@ -28,12 +29,13 @@ import com.android.providers.media.localsearch.SearchMediaExecutor;
 import java.util.Optional;
 
 public class TestSearchMediaExecutor extends SearchMediaExecutor {
-    public TestSearchMediaExecutor(Context context) {
+    public TestSearchMediaExecutor(Context context) throws Exception {
         super(context);
     }
 
     @Override
-    public Optional<EmbeddingVector> getEmbeddingForSearchText(String text) {
+    public Optional<EmbeddingVector> getEmbeddingForSearchText(String text,
+            CancellationSignal signal) {
         float[] vector = new float[EMBEDDING_DIMENSION];
         if (text.contains("cat")) {
             vector[0] = 1.0f; vector[1] = 0.0f;

@@ -19,6 +19,7 @@ package android.graphics.pdf;
 import static android.graphics.pdf.PdfLinearizationTypes.PDF_DOCUMENT_TYPE_LINEARIZED;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
@@ -152,9 +153,8 @@ public final class PdfRenderer implements AutoCloseable {
      * {@link Page#render(Bitmap, Rect, Matrix, int)} will render form content (i.e. text the user
      * input to an edit text form widget). For apps targeting an SDK version <em>below</em> this,
      * form content will not be included in the rendered bitmaps.
-     *
-     * @hide
      */
+    @Hide
     @ChangeId
     @EnabledAfter(targetSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     public static final long RENDER_PDF_FORM_FIELDS = 345564691L;
@@ -425,20 +425,20 @@ public final class PdfRenderer implements AutoCloseable {
         }
     }
 
-    /** @hide */
+    @Hide
     @IntDef({PDF_FORM_TYPE_NONE, PDF_FORM_TYPE_ACRO_FORM, PDF_FORM_TYPE_XFA_FULL,
             PDF_FORM_TYPE_XFA_FOREGROUND})
     @Retention(RetentionPolicy.SOURCE)
     public @interface PdfFormType {
     }
 
-    /** @hide */
+    @Hide
     @IntDef({Page.RENDER_MODE_FOR_DISPLAY, Page.RENDER_MODE_FOR_PRINT})
     @Retention(RetentionPolicy.SOURCE)
     public @interface RenderMode {
     }
 
-    /** @hide */
+    @Hide
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = {"PDF_DOCUMENT_TYPE_"}, value = {DOCUMENT_LINEARIZED_TYPE_NON_LINEARIZED,
@@ -810,7 +810,6 @@ public final class PdfRenderer implements AutoCloseable {
          *                               {@link PdfRenderer.Page} is closed before
          *                               invocation.
          */
-        @FlaggedApi(Flags.FLAG_ENABLE_EDIT_PDF_ANNOTATIONS)
         @NonNull
         public List<Pair<Integer, PdfAnnotation>> getPageAnnotations() {
             throwIfDocumentOrPageClosed();
@@ -835,7 +834,6 @@ public final class PdfRenderer implements AutoCloseable {
          * @throws IllegalStateException    if {@link PdfRenderer} or {@link PdfRenderer.Page}
          *                                  is closed before invocation.
          */
-        @FlaggedApi(Flags.FLAG_ENABLE_EDIT_PDF_ANNOTATIONS)
         @IntRange(from = -1)
         public int addPageAnnotation(@NonNull PdfAnnotation annotation) {
             throwIfDocumentOrPageClosed();
@@ -861,7 +859,6 @@ public final class PdfRenderer implements AutoCloseable {
          *                                  closed before invocation or if annotation is failed to
          *                                  get removed from the page.
          */
-        @FlaggedApi(Flags.FLAG_ENABLE_EDIT_PDF_ANNOTATIONS)
         public void removePageAnnotation(@IntRange(from = 0) int annotationId) {
             throwIfDocumentOrPageClosed();
             Preconditions.checkArgument(annotationId >= 0,
@@ -892,7 +889,6 @@ public final class PdfRenderer implements AutoCloseable {
          * @throws IllegalStateException    if {@link PdfRenderer} or {@link PdfRenderer.Page}  is
          *                                  closed before invocation
          */
-        @FlaggedApi(Flags.FLAG_ENABLE_EDIT_PDF_ANNOTATIONS)
         public boolean updatePageAnnotation(@IntRange(from = 0) int annotationId,
                 @NonNull PdfAnnotation annotation) {
             throwIfDocumentOrPageClosed();

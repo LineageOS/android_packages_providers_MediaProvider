@@ -66,6 +66,7 @@ import android.text.TextUtils;
 import android.text.format.DateUtils;
 import android.util.ArrayMap;
 import android.util.Log;
+import android.util.Pair;
 import android.webkit.MimeTypeMap;
 
 import androidx.annotation.NonNull;
@@ -73,6 +74,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import com.android.modules.utils.build.SdkLevel;
+import com.android.providers.media.PickerUriResolver;
 import com.android.providers.media.flags.Flags;
 
 import java.io.File;
@@ -560,15 +562,86 @@ public class FileUtils {
 
     /** @hide */
     private static void trimFilename(StringBuilder res, int maxBytes) {
-        byte[] raw = res.toString().getBytes(StandardCharsets.UTF_8);
-        if (raw.length > maxBytes) {
-            maxBytes -= 3;
-            while (raw.length > maxBytes) {
-                res.deleteCharAt(res.length() / 2);
-                raw = res.toString().getBytes(StandardCharsets.UTF_8);
-            }
-            res.insert(res.length() / 2, "...");
+        int initialByteLen = utf8ByteLength(res, 0, res.length());
+        if (initialByteLen <= maxBytes) {
+            return;
         }
+
+        maxBytes -= 3;
+        if (maxBytes < 0) {
+            res.setLength(0);
+            res.append("...");
+            return;
+        }
+
+        String s = res.toString();
+        int n = s.length();
+
+        int low = 0;
+        int high = n;
+        int bestKeep = 0;
+
+        while (low <= high) {
+            int mid = (low + high) >>> 1;
+            int prefixLen = (mid + 1) / 2;
+            int suffixLen = mid - prefixLen;
+
+            int byteLen = utf8ByteLength(s, 0, prefixLen)
+                    + utf8ByteLength(s, n - suffixLen, n);
+
+            if (byteLen <= maxBytes) {
+                bestKeep = mid;
+                low = mid + 1;
+            } else {
+                high = mid - 1;
+            }
+        }
+
+        int prefixLenKeep = (bestKeep + 1) / 2;
+        int suffixLenKeep = bestKeep - prefixLenKeep;
+
+        // Fix: Adjust prefix boundary if it splits a surrogate pair
+        if (prefixLenKeep > 0 && prefixLenKeep < n
+                && Character.isHighSurrogate(s.charAt(prefixLenKeep - 1))
+                && Character.isLowSurrogate(s.charAt(prefixLenKeep))) {
+            prefixLenKeep--;
+        }
+
+        // Fix: Adjust suffix boundary if it splits a surrogate pair
+        int suffixStart = n - suffixLenKeep;
+        if (suffixStart > 0 && suffixStart < n
+                && Character.isHighSurrogate(s.charAt(suffixStart - 1))
+                && Character.isLowSurrogate(s.charAt(suffixStart))) {
+            suffixLenKeep--;
+        }
+
+        // Fix: Construct final string without creating intermediate substrings
+        res.setLength(0);
+        res.append(s, 0, prefixLenKeep);
+        res.append("...");
+        res.append(s, n - suffixLenKeep, n);
+    }
+
+    private static int utf8ByteLength(CharSequence sequence, int start, int end) {
+        int count = 0;
+        for (int i = start; i < end; i++) {
+            char c = sequence.charAt(i);
+            if (c < 0x80) {
+                count++;
+            } else if (c < 0x800) {
+                count += 2;
+            } else if (Character.isHighSurrogate(c)) {
+                if (i + 1 < end && Character.isLowSurrogate(sequence.charAt(i + 1))) {
+                    count += 4;
+                    i++;
+                } else {
+                    count += 3;
+                }
+            } else {
+                count += 3;
+            }
+        }
+        return count;
     }
 
     /** @hide */
@@ -920,7 +993,7 @@ public class FileUtils {
     public static final Pattern PATTERN_DOWNLOADS_DIRECTORY = Pattern.compile(
             "(?i)^/storage/[^/]+/(?:[0-9]+/)?Download/?");
     public static final Pattern PATTERN_EXPIRES_FILE = Pattern.compile(
-            "(?i)^\\.(pending|trashed)-(\\d+)-([^/]+)$");
+            "(?i)^\\.(pending|trashed)-(\\d+)-(?!\\.$|\\.\\.$)([^/]+)$");
     public static final Pattern PATTERN_PENDING_FILEPATH_FOR_SQL = Pattern.compile(
             ".*/\\.pending-(\\d+)-([^/]+)$");
 
@@ -1017,6 +1090,27 @@ public class FileUtils {
                     + "(?:\\.transforms$)|"
                     + "(?:\\.picker_transcoded$)|"
                     + "(?:(?:Movies|Music|Pictures)/.thumbnails$))");
+
+    /**
+     * Regex that identifies all restricted Android platform directories and MediaProvider
+     * internal system cache directories based on {@link MediaColumns#RELATIVE_PATH}.
+     * <ul>
+     * <li><b>App private paths:</b> {@code Android/data}, {@code Android/obb},
+     * {@code Android/sandbox}</li>
+     * <li><b>System internal caches:</b> {@code .transforms}, {@code .trash-storage},
+     * {@code .picker_transcoded}</li>
+     * <li><b>System album thumbnails:</b> {@code .../.thumbnails} across all top-level
+     * media folders</li>
+     * </ul>
+     * It protects these subtrees against malicious FUSE directory or file injections.
+     */
+    private static final Pattern PATTERN_RESTRICTED_SYSTEM_RELATIVE_PATH = Pattern.compile(
+            "(?i)^(?:(?:Android/(?:data|obb|sandbox))|"
+            + "(?:\\.transforms)|"
+            + "(?:\\.picker_transcoded)|"
+            + "(?:\\.trash-storage)|"
+            + "(?:(?:Movies|Music|Pictures)/\\.thumbnails))"
+            + "(?:/.*)?$");
 
     /**
      * Normalizes the given path to NFD form and removes all default ignorable Unicode characters.
@@ -1235,21 +1329,106 @@ public class FileUtils {
     }
 
     public static @Nullable String extractPathOwnerPackageName(@Nullable String path) {
+        return extractPathOwnerPackageNameOptimized(path, PROP_CROSS_USER_ROOT);
+    }
+
+    // This is implemented as an efficient custom scanner instead of a regex to optimize
+    // performance of this extremely hot code path.
+    @VisibleForTesting
+    static @Nullable String extractPathOwnerPackageNameOptimized(
+            String path, String crossUserRoot) {
         if (path == null) return null;
-        final Matcher m = PATTERN_OWNED_PATH.matcher(path);
-        if (m.matches()) {
-            return m.group(1);
+
+        int len = path.length();
+        if (!path.startsWith("/storage/")) {
+            return null;
         }
-        return null;
+
+        // Start after "/storage/"
+        int pos = 9;
+        int nextSlash = path.indexOf('/', pos);
+        // Reject empty volume segment (e.g. "/storage//")
+        if (nextSlash == -1 || nextSlash == pos) {
+            return null;
+        }
+
+         // Position after "/storage/vol/"
+        pos = nextSlash + 1;
+
+        // Check for optional user ID: (?:[0-9]+/)?
+        nextSlash = path.indexOf('/', pos);
+        if (nextSlash != -1 && isNumeric(path, pos, nextSlash)) {
+            pos = nextSlash + 1;
+        }
+
+        // Check for optional cross user root
+        if (crossUserRoot != null && !crossUserRoot.isEmpty()) {
+            int rootLen = crossUserRoot.length();
+            if (path.regionMatches(true, pos, crossUserRoot, 0, rootLen)
+                && pos + rootLen < len
+                && path.charAt(pos + rootLen) == '/') {
+                pos += rootLen + 1;
+            }
+        }
+
+        return extractOwnerPackageNameFromRelativePath(path, pos);
+    }
+
+    private static boolean isNumeric(String s, int start, int end) {
+        if (start >= end) {
+            return false;
+        }
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static @Nullable String extractOwnerPackageNameFromRelativePath(@Nullable String path) {
+        return extractOwnerPackageNameFromRelativePath(path, 0);
+    }
+
+    private static @Nullable String extractOwnerPackageNameFromRelativePath(
+            String path, int offset) {
         if (path == null) return null;
-        final Matcher m = PATTERN_OWNED_RELATIVE_PATH.matcher(path);
-        if (m.matches()) {
-            return m.group(1);
+
+        int len = path.length();
+        int remainingLen = len - offset;
+        // Minimum length is "Android/obb/a" which is 13 characters.
+        if (remainingLen < 13) return null;
+
+        if (!path.regionMatches(true, offset, "Android/", 0, 8)) {
+            return null;
         }
-        return null;
+
+        int subFolderOffset = offset + 8; // Start index of the sub-folder after "Android/"
+        int start;
+        if (path.regionMatches(true, subFolderOffset, "data/", 0, 5)) {
+            start = subFolderOffset + 5;
+        } else if (path.regionMatches(true, subFolderOffset, "media/", 0, 6)) {
+            start = subFolderOffset + 6;
+        } else if (path.regionMatches(true, subFolderOffset, "obb/", 0, 4)) {
+            start = subFolderOffset + 4;
+        } else {
+            return null;
+        }
+
+        if (start >= len) {
+            return null;
+        }
+
+        int nextSlash = path.indexOf('/', start);
+        if (nextSlash == -1) {
+            return path.substring(start);
+        } else {
+            if (nextSlash == start) {
+                return null;
+            }
+            return path.substring(start, nextSlash);
+        }
     }
 
     public static boolean isExternalMediaDirectory(@NonNull String path) {
@@ -1310,6 +1489,18 @@ public class FileUtils {
         if (path == null) return false;
         final Matcher m = PATTERN_INVISIBLE.matcher(path);
         return m.matches();
+    }
+
+
+    /**
+     * Determines if the file or any of its ancestors represent a restricted
+     * or invisible system directory using an optimized relative path check.
+     */
+    public static boolean isRestrictedSystemPath(@Nullable File file) {
+        if (file == null) return false;
+        String relativePath = extractRelativePathWithDisplayName(file.getAbsolutePath());
+        if (relativePath == null) return false;
+        return PATTERN_RESTRICTED_SYSTEM_RELATIVE_PATH.matcher(relativePath).matches();
     }
 
     /**
@@ -2015,6 +2206,21 @@ public class FileUtils {
     }
 
     /**
+     * Checks if the given file path represents an item in the trash directory.
+     *
+     * @param filePath The file path to check.
+     * @return {@code true} if the path is within the trash directory, {@code false} otherwise.
+     */
+    public static boolean isPathInTrashDirectory(@NonNull String filePath) {
+        final String relativePath = extractRelativePathWithDisplayName(filePath);
+        if (relativePath == null) {
+            return false;
+        }
+        String trashDirPrefix = DIRECTORY_TRASH_STORAGE + File.separator;
+        return StringUtils.startsWithIgnoreCase(relativePath, trashDirPrefix);
+    }
+
+    /**
      * Checks if the given file path represents a trashed item in place.
      *
      * @param path The file path to check.
@@ -2066,6 +2272,28 @@ public class FileUtils {
         }
 
         return namePart + extensionPart;
+    }
+
+    /**
+     * Extracts the host authority and media ID from the given [Uri] after unwrapping provider
+     * URIs.
+     *
+     * @param uri The URI to parse and unwrap.
+     * @return A [Pair] containing (host, mediaId), or null if the URI is invalid or missing
+     *     segments.
+     */
+    @Nullable
+    public static Pair<String, String> extractHostAndMediaId(@NonNull Uri uri) {
+        if (uri == null) {
+            return null;
+        }
+        final Uri unwrappedUri = PickerUriResolver.unwrapProviderUri(uri);
+        final String host = unwrappedUri.getHost();
+        final String mediaId = unwrappedUri.getLastPathSegment();
+        if (host == null || mediaId == null) {
+            return null;
+        }
+        return Pair.create(host, mediaId);
     }
 
 }

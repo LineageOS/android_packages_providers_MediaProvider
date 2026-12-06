@@ -19,11 +19,12 @@ package com.android.photopicker.features.categorygrid.data
 import android.content.ContentResolver
 import android.database.ContentObserver
 import android.net.Uri
-import android.os.CancellationSignal
 import android.util.Log
 import androidx.paging.PagingSource
 import com.android.photopicker.core.configuration.PhotopickerConfiguration
 import com.android.photopicker.core.events.Events
+import com.android.photopicker.core.user.UserStatus
+import com.android.photopicker.data.CATEGORIES_CHANGE_NOTIFICATION_URI
 import com.android.photopicker.data.DataService
 import com.android.photopicker.data.MEDIA_SETS_UPDATE_URI
 import com.android.photopicker.data.MEDIA_SET_CONTENT_UPDATE_URI
@@ -39,6 +40,7 @@ import com.android.photopicker.extensions.throttleTakeLatest
 import com.android.photopicker.features.categorygrid.paging.CategoryAndAlbumPagingSource
 import com.android.photopicker.features.categorygrid.paging.MediaSetContentsPagingSource
 import com.android.photopicker.features.categorygrid.paging.MediaSetsPagingSource
+import com.android.providers.media.flags.Flags
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -71,6 +73,7 @@ import kotlinx.coroutines.sync.withLock
  */
 class CategoryDataServiceImpl(
     private val dataService: DataService,
+    private val userStatus: StateFlow<UserStatus>,
     private val config: StateFlow<PhotopickerConfiguration>,
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher,
@@ -110,6 +113,12 @@ class CategoryDataServiceImpl(
     // Cancel this job when there is a change in the current profile's content resolver.
     private var mediaSetsUpdateCollectJob: Job? = null
 
+    // Callback flow that listens to changes in categories and emits when a change is observed.
+    private var categoriesUpdateCallbackFlow: Flow<Unit>? = null
+
+    // Saves the current job that collects the [categoriesUpdateCallbackFlow].
+    private var categoriesUpdateCollectJob: Job? = null
+
     init {
         // Listen to available provider changes and clear category cache when required.
         scope.launch(dispatcher) {
@@ -121,7 +130,11 @@ class CategoryDataServiceImpl(
                 )
 
                 cachedPagingSourceMutex.withLock {
+                    // Invalidate and mark as null to ensure refresh call is sent to the backend
+                    // the next time categories are loaded.
                     rootCategoryAndAlbumPagingSource?.invalidate()
+                    rootCategoryAndAlbumPagingSource = null
+
                     childCategoryPagingSources.values.forEach { pagingSource ->
                         pagingSource.invalidate()
                     }
@@ -143,6 +156,25 @@ class CategoryDataServiceImpl(
         scope.launch(dispatcher) {
             dataService.activeContentResolver.collect { activeContentResolver: ContentResolver ->
                 Log.d(CategoryDataService.TAG, "Active content resolver has changed")
+
+                categoriesUpdateCollectJob?.cancel()
+                categoriesUpdateCallbackFlow = initCategoriesCallbackFlow(activeContentResolver)
+
+                categoriesUpdateCollectJob =
+                    scope.launch(dispatcher) {
+                        categoriesUpdateCallbackFlow?.collect {
+                            Log.d(
+                                CategoryDataService.TAG,
+                                "Categories update notification received",
+                            )
+                            cachedPagingSourceMutex.withLock {
+                                rootCategoryAndAlbumPagingSource?.invalidate()
+                                childCategoryPagingSources.values.forEach { pagingSource ->
+                                    pagingSource.invalidate()
+                                }
+                            }
+                        }
+                    }
 
                 // Stop collecting media sets from previously initialised callback flow
                 mediaSetsUpdateCollectJob?.cancel()
@@ -211,6 +243,30 @@ class CategoryDataServiceImpl(
         awaitClose { notificationService.unregisterContentObserverCallback(resolver, observer) }
     }
 
+    private fun initCategoriesCallbackFlow(resolver: ContentResolver): Flow<Unit> =
+        callbackFlow {
+                val observer =
+                    object : ContentObserver(/* handler */ null) {
+                        override fun onChange(selfChange: Boolean, uri: Uri?) {
+                            trySend(Unit)
+                        }
+                    }
+
+                // Register the content observer callback.
+                notificationService.registerContentObserverCallback(
+                    resolver,
+                    CATEGORIES_CHANGE_NOTIFICATION_URI,
+                    /* notifyForDescendants */ true,
+                    observer,
+                )
+
+                // Unregister when the flow is closed.
+                awaitClose {
+                    notificationService.unregisterContentObserverCallback(resolver, observer)
+                }
+            }
+            .throttleTakeLatest(UPDATE_FLOW_THROTTLE_MILLIS)
+
     private fun getMediaSetPagingSourceForCategoryId(
         categoryId: String
     ): PagingSource<GroupPageKey, Group.MediaSet>? {
@@ -267,84 +323,78 @@ class CategoryDataServiceImpl(
         return null
     }
 
-    override fun getCategories(
-        parentCategory: Group.Category?,
-        cancellationSignal: CancellationSignal?,
-    ): PagingSource<GroupPageKey, Group> = runBlocking {
-        val localRootCategoryAndAlbumPagingSource = rootCategoryAndAlbumPagingSource
-        return@runBlocking cachedPagingSourceMutex.withLock {
-            return@withLock when {
-                parentCategory == null &&
-                    localRootCategoryAndAlbumPagingSource != null &&
-                    !localRootCategoryAndAlbumPagingSource.invalid -> {
-                    Log.d(
-                        CategoryDataService.TAG,
-                        "A valid paging source is available for root categories and albums. " +
-                            "Not creating a new paging source.",
-                    )
-
-                    val pagingSource = localRootCategoryAndAlbumPagingSource
-                    // Register the new cancellation signal to be cancelled in the callback.
-                    pagingSource.registerInvalidatedCallback { cancellationSignal?.cancel() }
-                    pagingSource
-                }
-
-                parentCategory != null &&
-                    childCategoryPagingSources.containsKey(parentCategory) &&
-                    !childCategoryPagingSources.getValue(parentCategory).invalid -> {
-                    Log.d(
-                        CategoryDataService.TAG,
-                        "A valid paging source is available for category ${parentCategory.categoryType}. " +
-                            "Not creating a new paging source.",
-                    )
-
-                    val pagingSource = childCategoryPagingSources.getValue(parentCategory)
-                    // Register the new cancellation signal to be cancelled in the callback.
-                    pagingSource.registerInvalidatedCallback { cancellationSignal?.cancel() }
-                    pagingSource
-                }
-
-                else -> {
-                    val availableProviders: List<Provider> = dataService.availableProviders.value
-                    val contentResolver: ContentResolver = dataService.activeContentResolver.value
-                    val providerToIconMap: Map<Provider, Icon> = dataService.providerToIconMap.value
-                    val pagingSource =
-                        CategoryAndAlbumPagingSource(
-                            contentResolver = contentResolver,
-                            availableProviders = availableProviders,
-                            parentCategoryId = parentCategory?.id,
-                            mediaProviderClient = mediaProviderClient,
-                            dispatcher = dispatcher,
-                            configuration = config.value,
-                            events = events,
-                            cancellationSignal = cancellationSignal,
-                            providerToIconMap = providerToIconMap,
+    override fun getCategories(parentCategory: Group.Category?): PagingSource<GroupPageKey, Group> =
+        runBlocking {
+            val localRootCategoryAndAlbumPagingSource = rootCategoryAndAlbumPagingSource
+            return@runBlocking cachedPagingSourceMutex.withLock {
+                return@withLock when {
+                    parentCategory == null &&
+                        localRootCategoryAndAlbumPagingSource != null &&
+                        !localRootCategoryAndAlbumPagingSource.invalid -> {
+                        Log.d(
+                            CategoryDataService.TAG,
+                            "A valid paging source is available for root categories and albums. " +
+                                "Not creating a new paging source.",
                         )
-                    // Ensure that cancellation get propagated to the data source when the paging
-                    // source is invalidated.
-                    pagingSource.registerInvalidatedCallback { cancellationSignal?.cancel() }
 
-                    Log.v(
-                        CategoryDataService.TAG,
-                        "Created a category paging source that queries $availableProviders for " +
-                            "parent category id $parentCategory",
-                    )
-
-                    // Update paging source cache.
-                    when {
-                        parentCategory == null -> rootCategoryAndAlbumPagingSource = pagingSource
-                        else -> childCategoryPagingSources[parentCategory] = pagingSource
+                        localRootCategoryAndAlbumPagingSource
                     }
 
-                    pagingSource
+                    parentCategory != null &&
+                        childCategoryPagingSources.containsKey(parentCategory) &&
+                        !childCategoryPagingSources.getValue(parentCategory).invalid -> {
+                        Log.d(
+                            CategoryDataService.TAG,
+                            "A valid paging source is available for category ${parentCategory.categoryType}. " +
+                                "Not creating a new paging source.",
+                        )
+
+                        childCategoryPagingSources.getValue(parentCategory)
+                    }
+
+                    else -> {
+                        val availableProviders: List<Provider> =
+                            dataService.availableProviders.value
+                        val contentResolver: ContentResolver =
+                            dataService.activeContentResolver.value
+                        val providerToIconMap: Map<Provider, Icon> =
+                            dataService.providerToIconMap.value
+
+                        maybeRefreshCategoriesAndAlbumsLocked(parentCategory)
+
+                        val pagingSource =
+                            CategoryAndAlbumPagingSource(
+                                contentResolver = contentResolver,
+                                availableProviders = availableProviders,
+                                parentCategoryId = parentCategory?.id,
+                                mediaProviderClient = mediaProviderClient,
+                                dispatcher = dispatcher,
+                                configuration = config.value,
+                                events = events,
+                                providerToIconMap = providerToIconMap,
+                            )
+
+                        Log.v(
+                            CategoryDataService.TAG,
+                            "Created a category paging source that queries $availableProviders for " +
+                                "parent category id $parentCategory",
+                        )
+
+                        // Update paging source cache.
+                        when {
+                            parentCategory == null ->
+                                rootCategoryAndAlbumPagingSource = pagingSource
+                            else -> childCategoryPagingSources[parentCategory] = pagingSource
+                        }
+
+                        pagingSource
+                    }
                 }
             }
         }
-    }
 
     override fun getMediaSets(
-        category: Group.Category,
-        cancellationSignal: CancellationSignal?,
+        category: Group.Category
     ): PagingSource<GroupPageKey, Group.MediaSet> = runBlocking {
         return@runBlocking cachedPagingSourceMutex.withLock {
             if (
@@ -356,10 +406,7 @@ class CategoryDataServiceImpl(
                     "A valid paging source is available for media sets ${category.categoryType}. " +
                         "Not creating a new paging source.",
                 )
-                val pagingSource = mediaSetPagingSources.getValue(category)
-                // Register the new cancellation signal to be cancelled in the callback.
-                pagingSource.registerInvalidatedCallback { cancellationSignal?.cancel() }
-                pagingSource
+                mediaSetPagingSources.getValue(category)
             } else {
                 maybeRefreshMediaSetsLocked(category)
 
@@ -375,12 +422,8 @@ class CategoryDataServiceImpl(
                         dispatcher = dispatcher,
                         configuration = config.value,
                         events = events,
-                        cancellationSignal = cancellationSignal,
                         providerToIconMap = providerToIconMap,
                     )
-                // Ensure that cancellation get propagated to the data source when the paging source
-                // is invalidated.
-                pagingSource.registerInvalidatedCallback { cancellationSignal?.cancel() }
 
                 Log.v(
                     CategoryDataService.TAG,
@@ -397,7 +440,6 @@ class CategoryDataServiceImpl(
     override fun getMediaSetContents(
         mediaSet: Group.MediaSet,
         regularPageSize: Int,
-        cancellationSignal: CancellationSignal?,
     ): PagingSource<MediaPageKey, Media> = runBlocking {
         return@runBlocking cachedPagingSourceMutex.withLock {
             refreshMediaSetContents(mediaSet)
@@ -410,13 +452,11 @@ class CategoryDataServiceImpl(
                     "A valid paging source is available for media set content ${mediaSet.id}. " +
                         "Not creating a new paging source.",
                 )
-                val pagingSource = mediaSetContentPagingSources.getValue(mediaSet)
-                // Register the new cancellation signal to be cancelled in the callback.
-                pagingSource.registerInvalidatedCallback { cancellationSignal?.cancel() }
-                pagingSource
+                mediaSetContentPagingSources.getValue(mediaSet)
             } else {
                 val availableProviders: List<Provider> = dataService.availableProviders.value
                 val contentResolver: ContentResolver = dataService.activeContentResolver.value
+                val userId = userStatus.value.activeUserProfile.identifier
                 val pagingSource =
                     MediaSetContentsPagingSource(
                         contentResolver = contentResolver,
@@ -426,11 +466,8 @@ class CategoryDataServiceImpl(
                         configuration = config.value,
                         events = events,
                         nextPageSize = regularPageSize,
-                        cancellationSignal = cancellationSignal,
+                        userId = userId,
                     )
-                // Ensure that cancellation get propagated to the data source when the paging source
-                // is invalidated.
-                pagingSource.registerInvalidatedCallback { cancellationSignal?.cancel() }
 
                 Log.v(
                     CategoryDataService.TAG,
@@ -440,6 +477,46 @@ class CategoryDataServiceImpl(
 
                 mediaSetContentPagingSources[mediaSet] = pagingSource
                 pagingSource
+            }
+        }
+    }
+
+    /**
+     * Sends a request to the backend to clear cache and refresh categories and albums data for the
+     * given category if one of below is true.
+     * 1. A refresh request hasn't been sent already in the session.
+     * 2. A disruptive change has happened and all cache needs to be refreshed. Otherwise, this
+     *    method does nothing.
+     */
+    private suspend fun maybeRefreshCategoriesAndAlbumsLocked(parentCategory: Group.Category?) {
+        if (Flags.photopickerLatencyImprovementsPhaseOne()) {
+            if (
+                (parentCategory == null && rootCategoryAndAlbumPagingSource != null) ||
+                    (parentCategory != null &&
+                        childCategoryPagingSources.containsKey(parentCategory))
+            ) {
+                Log.i(
+                    CategoryDataService.TAG,
+                    "A categories paging source was available for parent $parentCategory " +
+                        "Not sending a refresh categories request again.",
+                )
+                return
+            }
+
+            val providers = dataService.availableProviders.value
+            val contentResolver = dataService.activeContentResolver.value
+
+            if (providers.isNotEmpty()) {
+                Log.d(
+                    CategoryDataService.TAG,
+                    "Sending categories and albums refresh request to the data source",
+                )
+                mediaProviderClient.refreshCategoriesAndAlbums(
+                    contentResolver,
+                    config.value,
+                    providers,
+                    parentCategory,
+                )
             }
         }
     }
@@ -465,8 +542,9 @@ class CategoryDataServiceImpl(
 
         val providers = dataService.availableProviders.value
         val contentResolver = dataService.activeContentResolver.value
-        val isCategoryProviderAvailable =
-            providers.any { provider -> provider.authority == category.authority }
+        val isCategoryProviderAvailable = providers.any { provider ->
+            provider.authority == category.authority
+        }
 
         if (isCategoryProviderAvailable) {
             Log.d(
@@ -489,8 +567,9 @@ class CategoryDataServiceImpl(
     private suspend fun refreshMediaSetContents(mediaSet: Group.MediaSet) {
         val providers = dataService.availableProviders.value
         val contentResolver = dataService.activeContentResolver.value
-        val isMediaSetProviderAvailable =
-            providers.any { provider -> provider.authority == mediaSet.authority }
+        val isMediaSetProviderAvailable = providers.any { provider ->
+            provider.authority == mediaSet.authority
+        }
 
         if (isMediaSetProviderAvailable) {
             Log.d(

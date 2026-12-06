@@ -35,11 +35,14 @@ enum class Location {
     COMPOSE_TOP, // UI feature entrypoint at the top of the compose UI tree.
     DATE_SCRUBBER, // Where the date scrubber cursor should be present
     HIGHLIGHT_MEDIA_CAROUSEL, // Where the highlight media section would be drawn.
+    LOCATION_METADATA, // Where the location metadata button would be drawn.
     MEDIA_PREPARER, // Where the MEDIA_PREPARER is attached to the compose tree.
     NAVIGATION_BAR, // Where the navigation bar should be drawn (when it is active).
     NAVIGATION_BAR_NAV_BUTTON, // Where the navigation bar draws navigation buttons.
     OVERFLOW_MENU, // The overflow menu anchor
     OVERFLOW_MENU_ITEMS, // Options inside the overflow menu
+    PREVIEW_OVERFLOW_MENU_ITEMS, // Options inside the preview screen overflow menu
+    PREVIEW_TOP_BAR_ACTIONS, // Where action buttons are drawn on the preview screen top bar
     PROFILE_SELECTOR, // Where the profile switcher button is drawn
     SEARCH_BAR, // Where the search bar would be drawn
     SELECTION_BAR, // Where the selection bar should be drawn (when it is active).

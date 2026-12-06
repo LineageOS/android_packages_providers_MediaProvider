@@ -41,30 +41,19 @@ java_aconfig_library {
 }
 
 // To generate the Stats log classes for the Signature.
-genrule {
-    name: "statslog-signature-java-gen",
-    tools: ["stats-log-api-gen"],
-    cmd: "$(location stats-log-api-gen) --java $(out) --module mediaprovider" +
-        " --javaPackage com.android.signature --javaClass SignatureStatsLog" +
-        " --minApiLevel 31",
-    out: ["com/android/signature/SignatureStatsLog.java"],
-}
 
 // To disable NewApi checks on the generated SignatureStatsLog.
-java_library {
+java_stats_log_library {
     name: "signature-statsd",
+    module_name: "mediaprovider",
+    package_name: "com.android.signature",
+    class_name: "SignatureStatsLog",
+    libs: ["framework-statsd.stubs.module_lib"],
     sdk_version: "module_current",
     min_sdk_version: "31",
-    srcs: [
-        ":statslog-signature-java-gen",
-    ],
-    libs: [
-        // To add StatsLog as a dependency of the generated file.
-        "framework-statsd.stubs.module_lib",
-        "androidx.annotation_annotation",
-    ],
     apex_available: [
         "com.android.mediaprovider",
+        "//apex_available:platform",
     ],
 }
 
@@ -133,6 +122,12 @@ android_app {
         "SignatureLib",
         "signature_flags_java_lib",
     ],
+    optimize: {
+        // Optimize bytecode
+        optimize: true,
+        // Needed for removing unused icons from material-icons-extended
+        shrink_resources: true,
+    },
     plugins: [],
     kotlincflags: [
         "-Werror",
@@ -142,6 +137,7 @@ android_app {
     libs: [],
     certificate: "media",
     privileged: true,
+    preinstall_allowlist: ":preinstalled-packages-com.android.signature.xml",
     sdk_version: "module_current",
     min_sdk_version: "31",
     apex_available: [
@@ -149,4 +145,9 @@ android_app {
         "com.android.mediaprovider",
     ],
     updatable: true,
+}
+
+filegroup {
+    name: "preinstalled-packages-com.android.signature.xml",
+    srcs: ["sysconfig/preinstalled-packages-com.android.signature.xml"],
 }

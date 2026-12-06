@@ -19,6 +19,11 @@ package com.android.photopicker.core.banners
 import android.os.UserHandle
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import com.android.photopicker.core.banners.BannerDefinition.Companion.INVALID_APP_ID
+import com.android.photopicker.core.banners.BannerDefinition.Companion.SYSTEM_APP_ID
+import com.android.photopicker.core.banners.BannerDefinition.Companion.SYSTEM_PACKAGE_NAME
+import com.android.photopicker.core.banners.BannerDefinition.Companion.getTargetAppId
+import com.android.photopicker.core.banners.BannerDefinition.Companion.getTargetAppName
 import com.android.photopicker.core.configuration.ConfigurationManager
 import com.android.photopicker.core.database.DatabaseManager
 import com.android.photopicker.core.features.FeatureManager
@@ -31,6 +36,8 @@ import com.android.photopicker.data.model.MediaSource
 import com.android.photopicker.data.model.Provider
 import com.android.photopicker.extensions.pmap
 import com.android.photopicker.features.cloudmedia.CloudMediaFeature
+import com.android.photopicker.features.cloudmedia.UserCloudMediaProviderSelection
+import com.android.photopicker.features.cloudmedia.UserCloudMediaProviderSelectionDao
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -63,9 +70,7 @@ class BannerManagerImpl(
     companion object {
         val TAG = "PhotopickerBannerManager"
         const val GET_BANNER_PRIORITY_TIMEOUT_MS = 1000L
-        private const val SYSTEM_PACKAGE_NAME = "system"
-        private const val SYSTEM_APP_ID = 0
-        private const val INVALID_APP_ID = -1
+        const val UNSET_PROVIDER_AUTHORITY = "-"
     }
 
     private val _bannerFlowBylocation =
@@ -75,7 +80,7 @@ class BannerManagerImpl(
 
     private var cachedBannerStates = mutableSetOf<BannerInteractionState>()
 
-    private val bannersShownInSession: MutableSet<BannerDefinition> = mutableSetOf()
+    private val bannersShownInSession: MutableSet<BannerDefinition> = ConcurrentHashMap.newKeySet()
 
     private val networkStatus: StateFlow<NetworkStatus> = networkMonitor.networkStatus
 
@@ -96,6 +101,132 @@ class BannerManagerImpl(
 
     init {
         scope.launch { loadInitialBannerStates() }
+
+        // Collect the userSelectedCmpAuthority. Cache the new authority and reset the
+        // necessary banners if required.
+        if (isBannersResetEnabled()) {
+            scope.launch(backgroundDispatcher) {
+                dataService.userSelectedCloudProviderAuthority.collect { newSelectedAuthority ->
+
+                    // Skip the initial unknown state
+                    if (newSelectedAuthority == DataService.UNKNOWN_PROVIDER_AUTHORITY) {
+                        Log.d(TAG, "CMP authority is still unknown, skipping banner resets.")
+                        return@collect
+                    }
+
+                    // Only update banners if the currently active profile in the picker
+                    // is the same profile that launched this Photopicker session.
+                    // This is because the Photopicker process shares a single Room database
+                    // instance across all user profiles which is the instance belonging to the user
+                    // that launched this picker session. This session instance will hence record
+                    // all database changes for its launching user profile only.
+                    // If the user switches to a different profile in that session, the CMP change
+                    // notifications received will belong to that active profile.
+                    // We must ignore any banner reset as a side effect of these notifications
+                    // here to prevent cross-profile data corruption ensuring we don't
+                    // accidentally update the launching profile's database state based
+                    // on events happening in a different profile.
+                    if (!isActiveUserLaunchingProfile()) {
+                        Log.d(
+                            TAG,
+                            "CMP change detected but current active profile " +
+                                "is not the launching profile. Ignoring any banner reset.",
+                        )
+                        return@collect
+                    }
+
+                    val currentUserId = userMonitor.launchingProfile.identifier
+                    val cachedAuthority = getCachedCmpAuthority(currentUserId)
+
+                    if (
+                        isCachedAuthorityValid(cachedAuthority) &&
+                            cachedAuthority != newSelectedAuthority
+                    ) {
+                        Log.d(
+                            TAG,
+                            "Detected CMP change for user $currentUserId: " +
+                                "cachedAuth=$cachedAuthority, " +
+                                "newAuth=$newSelectedAuthority. Resetting all cloud banners.",
+                        )
+
+                        // It is safe to reset all cloud banners on a CMP change irrespective of
+                        // whether the new CMP is null or non-null. This is because the banner
+                        // priority logic for cloud banners takes into consideration the
+                        // user's current cloud media provider selection and will determine the
+                        // appropriate banners to show preventing any unrequired UI flicker.
+                        val bannersToReset =
+                            listOf(
+                                BannerDefinition.CLOUD_CHOOSE_PROVIDER,
+                                BannerDefinition.CLOUD_CHOOSE_ACCOUNT,
+                                BannerDefinition.CLOUD_MEDIA_AVAILABLE,
+                            )
+                        val config = configurationManager.configuration.value
+
+                        // Atomically update the CMP cache and banner states
+                        try {
+                            databaseManager.resetBannersAndUpdateCloudAuthority(
+                                currentUserId,
+                                newSelectedAuthority,
+                                config,
+                                bannersToReset,
+                            )
+                        } catch (e: Exception) {
+                            Log.e(
+                                TAG,
+                                "Failed to reset banners and update cloud " +
+                                    "authority in the cache",
+                                e,
+                            )
+                        }
+
+                        // Sync local memory caches with the database update.
+                        // Clear stale "dismissed" states so that the
+                        // newly reset banners can render immediately in the current session.
+                        // Also remove them from the set of banners already shown in this session
+                        // since that is reset too on CMP change.
+                        cachedBannerStatesMutex.withLock {
+                            cachedBannerStates.removeIf { it.bannerId in bannersToReset }
+                        }
+                        bannersShownInSession.removeAll(bannersToReset)
+
+                        refreshBanners()
+                    } else {
+                        // Without this check, we fall into the above block even when we are caching
+                        // the authority for the first time and will end up showing an already
+                        // dismissed cloud banners like CloudMediaAvailable again even when there
+                        // was no actual change in the authority.
+                        if (!isCachedAuthorityValid(cachedAuthority)) {
+                            Log.d(TAG, "Caching the userSelectedCmpAuthority for the first time")
+                            try {
+                                databaseManager
+                                    .acquireDao(UserCloudMediaProviderSelectionDao::class.java)
+                                    .setUserCloudMediaProviderSelection(
+                                        UserCloudMediaProviderSelection(
+                                            userId = currentUserId,
+                                            authority = newSelectedAuthority,
+                                        )
+                                    )
+                            } catch (e: Exception) {
+                                Log.e(
+                                    TAG,
+                                    "Failed to cache selected CMP authority" +
+                                        " for the first time",
+                                    e,
+                                )
+                            }
+                        } else {
+                            Log.d(
+                                TAG,
+                                "No change in CMP authority ($newSelectedAuthority) " +
+                                    "for user $currentUserId",
+                            )
+                        }
+                        refreshBanners()
+                    }
+                }
+            }
+        }
+
         // Observe Profile switches and always force banner refresh when the
         // user changes the active profile.
         scope.launch {
@@ -125,6 +256,50 @@ class BannerManagerImpl(
                         }
                     }
             }
+        }
+    }
+
+    /** Returns if the cached authority is valid or not. */
+    private fun isCachedAuthorityValid(authority: String?): Boolean {
+        return authority != UNSET_PROVIDER_AUTHORITY
+    }
+
+    /**
+     * Returns true if all the relevant flags and features are enabled to support resetting of
+     * banners.
+     */
+    private fun isBannersResetEnabled(): Boolean {
+        return featureManager.isFeatureEnabled(CloudMediaFeature::class.java) &&
+            configurationManager.configuration.value.flags
+                .ENABLE_CMP_IMPROVEMENTS_BANNERS_RESET_FOLLOWUP &&
+            configurationManager.configuration.value.flags.PICKER_BANNER_REDESIGN_ENABLED
+    }
+
+    /**
+     * Returns true if the currently active profile in the PhotoPicker is the same profile that
+     * launched the PhotoPicker session.
+     */
+    private fun isActiveUserLaunchingProfile(): Boolean {
+        val activeUserProfile = userMonitor.userStatus.value.activeUserProfile.handle.identifier
+        val launchingProfile = processOwnerHandle.getIdentifier()
+        return activeUserProfile == launchingProfile
+    }
+
+    /**
+     * Returns the cached user's cloud provider selection from the database for the current user.
+     * Returns [DataService.UNKNOWN_PROVIDER_AUTHORITY] if no cached authority is found.
+     *
+     * @param currentUserId UserId of the currently active user.
+     */
+    private suspend fun getCachedCmpAuthority(currentUserId: Int): String? {
+        val userCmpSelectionDao =
+            databaseManager.acquireDao(UserCloudMediaProviderSelectionDao::class.java)
+        val cachedUserSelectionData =
+            userCmpSelectionDao.getUserCloudMediaProviderSelection(currentUserId)
+
+        return when (cachedUserSelectionData) {
+            null -> UNSET_PROVIDER_AUTHORITY
+            else -> cachedUserSelectionData.authority
         }
     }
 
@@ -222,35 +397,6 @@ class BannerManagerImpl(
     }
 
     /**
-     * Determines the target application package name for a given banner.
-     *
-     * @param bannerDefinition The banner definition.
-     * @return The calling package name if the banner is dismissible per UID, otherwise "system".
-     */
-    private fun getTargetAppName(bannerDefinition: BannerDefinition): String? {
-        return if (bannerDefinition.dismissiblePer == BannerDismissStrategy.PER_UID) {
-            configurationManager.configuration.value.callingPackage ?: null
-        } else {
-            SYSTEM_PACKAGE_NAME
-        }
-    }
-
-    /**
-     * Determines the target application UID for a given banner.
-     *
-     * @param bannerDefinition The banner definition.
-     * @return The calling package UID if the banner is dismissible per UID, otherwise the system
-     *   UID (0).
-     */
-    private fun getTargetAppId(bannerDefinition: BannerDefinition): Int {
-        return if (bannerDefinition.dismissiblePer == BannerDismissStrategy.PER_UID) {
-            configurationManager.configuration.value.callingPackageUid ?: INVALID_APP_ID
-        } else {
-            SYSTEM_APP_ID
-        }
-    }
-
-    /**
      * Persists the provided [BannerInteractionState] to the database.
      *
      * @param state The state to save.
@@ -278,8 +424,16 @@ class BannerManagerImpl(
     override suspend fun markBannerAsManuallyDismissed(bannerDefinition: BannerDefinition) {
         if (!bannerDefinition.manualDismissible) return
 
-        val targetAppId = getTargetAppId(bannerDefinition)
-        val targetAppName = getTargetAppName(bannerDefinition)
+        val targetAppId =
+            getTargetAppId(
+                bannerDefinition,
+                configurationManager.configuration.value.callingPackageUid,
+            )
+        val targetAppName =
+            getTargetAppName(
+                bannerDefinition,
+                configurationManager.configuration.value.callingPackage,
+            )
         if (targetAppName == null || targetAppId == INVALID_APP_ID) {
             // If there is no calling app info set in configuration then
             // dismissible state for the banner can't actually be updated.
@@ -430,10 +584,7 @@ class BannerManagerImpl(
         // [BannerState] is not accessible cross-profile, so any time the [activeUserProfile]
         // is not the Process owner's profile, banners need to be hidden to avoid showing
         // banner content that is not relevant to the active profile.
-        if (
-            userMonitor.userStatus.value.activeUserProfile.handle.identifier !=
-                processOwnerHandle.getIdentifier()
-        ) {
+        if (!isActiveUserLaunchingProfile()) {
             Log.d(
                 TAG,
                 "User profile has been changed and is no longer owner, banners will be cleared for all locations.",
@@ -441,6 +592,18 @@ class BannerManagerImpl(
             hideBanners()
             return
         }
+
+        // Skip showing any banners at all if the user's current cloud media selection is still
+        // unknown to prevent any UI flickers by showing an incorrect banner on launch.
+        if (
+            isBannersResetEnabled() &&
+                dataService.userSelectedCloudProviderAuthority.value ==
+                    DataService.UNKNOWN_PROVIDER_AUTHORITY
+        ) {
+            Log.d(TAG, "User's current CMP selection is unknown. Skipping banner refresh.")
+            return
+        }
+
         val locationsToRefresh = BannerLocation.values().toList()
         locationsToRefresh.forEach { location ->
             if (configurationManager.configuration.value.flags.PICKER_BANNER_REDESIGN_ENABLED) {
@@ -472,6 +635,16 @@ class BannerManagerImpl(
             hideBanners()
             return
         }
+
+        if (
+            isBannersResetEnabled() &&
+                dataService.userSelectedCloudProviderAuthority.value ==
+                    DataService.UNKNOWN_PROVIDER_AUTHORITY
+        ) {
+            Log.d(TAG, "User's current CMP selection is unknown. Skipping banner refresh.")
+            return
+        }
+
         if (configurationManager.configuration.value.flags.PICKER_BANNER_REDESIGN_ENABLED) {
             refreshBannerInternalAutoDismissable(bannerLocation)
         } else {
@@ -695,15 +868,22 @@ class BannerManagerImpl(
     private suspend fun recordBannerShown(bannerDefinition: BannerDefinition) {
         if (!bannerDefinition.autoDismissible || bannerDefinition.maxShowCount == null) return
 
-        val targetAppId = getTargetAppId(bannerDefinition)
-        val targetAppName = getTargetAppName(bannerDefinition)
+        val targetAppId =
+            getTargetAppId(
+                bannerDefinition,
+                configurationManager.configuration.value.callingPackageUid,
+            )
+        val targetAppName =
+            getTargetAppName(
+                bannerDefinition,
+                configurationManager.configuration.value.callingPackage,
+            )
         if (targetAppName == null || targetAppId == INVALID_APP_ID) {
             // If there is no calling app info set in configuration then
             // dismissible state for the banner can't actually be updated.
             Log.w(
                 TAG,
-                "Cannot mark ${bannerDefinition} as shown UID," +
-                    " no UID present in configuration.",
+                "Cannot mark $bannerDefinition as shown UID,no UID present in configuration.",
             )
             return
         }

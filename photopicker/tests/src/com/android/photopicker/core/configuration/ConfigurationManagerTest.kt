@@ -25,6 +25,7 @@ import android.platform.test.flag.junit.CheckFlagsRule
 import android.platform.test.flag.junit.DeviceFlagsValueProvider
 import android.provider.MediaStore
 import android.widget.photopicker.EmbeddedPhotoPickerFeatureInfo
+import android.widget.photopicker.EmbeddedPhotoPickerUiCustomizationParams
 import android.widget.photopicker.PhotoPickerSelectionParams
 import android.widget.photopicker.PhotoPickerUiCustomizationParams
 import androidx.core.os.bundleOf
@@ -628,7 +629,7 @@ class ConfigurationManagerTest {
             assertThat(emissions.first()).isEqualTo(expectedConfiguration)
             assertThat(emissions.last().action).isEqualTo(MediaStore.ACTION_PICK_IMAGES)
             assertThat(emissions.last().startDestination)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID)
         }
     }
 
@@ -1731,7 +1732,7 @@ class ConfigurationManagerTest {
 
     /**
      * Ensures that [ConfigurationManager.configuration] will emit an updated configuration with the
-     * expected location metadata access request in ACTION_GET_CONTENT.
+     * expected location metadata default value in ACTION_GET_CONTENT since the extra is ignored.
      */
     @Test
     @RequiresFlagsEnabled(Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API)
@@ -1764,7 +1765,9 @@ class ConfigurationManagerTest {
             assertThat(emissions.size).isEqualTo(2)
             assertThat(emissions.first()).isEqualTo(expectedConfiguration)
             assertThat(emissions.last().action).isEqualTo(Intent.ACTION_GET_CONTENT)
-            assertThat(emissions.last().locationMetadataAccessRequested).isTrue()
+
+            // This must now expect false, since ACTION_GET_CONTENT ignores the extra
+            assertThat(emissions.last().locationMetadataAccessRequested).isFalse()
         }
     }
 
@@ -2058,6 +2061,391 @@ class ConfigurationManagerTest {
             assertThat(emissions.first()).isEqualTo(expectedConfiguration)
             assertThat(emissions.last().uiCustomizationParams).isNotNull()
             assertTestUiCustomizationParams(emissions.last().uiCustomizationParams!!)
+        }
+    }
+
+    /**
+     * Ensures that [ConfigurationManager.configuration] will emit an updated configuration with the
+     * expected custom [EmbeddedPhotoPickerUiCustomizationParams] in embedded runtime.
+     */
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @RequiresFlagsEnabled(
+        Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
+        Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
+        Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS,
+    )
+    fun testSetEmbeddedPhotopickerFeatureInfoSetsEmbeddedUiCustomizationParamsForEmbeddedRuntime() {
+        val uiCustomizationParams = createTestUiCustomizationParams()
+        val expectedAspectRatio =
+            EmbeddedPhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16
+        val expectedSelectionBarVisible = true
+        val embeddedUiCustomizationParams =
+            EmbeddedPhotoPickerUiCustomizationParams.Builder()
+                .setAspectRatio(expectedAspectRatio)
+                .setSelectionBarVisibleInExpandedMode(expectedSelectionBarVisible)
+                .build()
+        val featureInfo =
+            EmbeddedPhotoPickerFeatureInfo.Builder()
+                .setEmbeddedUiCustomizationParams(embeddedUiCustomizationParams)
+                .setUiCustomizationParams(uiCustomizationParams)
+                .build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().uiCustomizationParams).isNull()
+            assertThat(emissions.last().embeddedUiCustomizationParams).isNotNull()
+            assertThat(emissions.last().embeddedUiCustomizationParams!!.aspectRatio)
+                .isEqualTo(expectedAspectRatio)
+            assertThat(
+                    emissions
+                        .last()
+                        .embeddedUiCustomizationParams!!
+                        .isSelectionBarVisibleInExpandedMode
+                )
+                .isEqualTo(expectedSelectionBarVisible)
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testSetCollapsedModeScrollingEnabledEmbeddedRuntime() {
+
+        val featureInfo =
+            EmbeddedPhotoPickerFeatureInfo.Builder().setCollapsedModeScrollingEnabled(true).build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().embeddedCollapsedModeScrollingEnabled).isTrue()
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testSetCollapsedModeScrollingEnabledEmbeddedRuntimeDefaultValue() {
+
+        val featureInfo = EmbeddedPhotoPickerFeatureInfo.Builder().build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().embeddedCollapsedModeScrollingEnabled).isFalse()
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testSetLaunchTabAlbumGridEmbeddedRuntime() {
+
+        val featureInfo =
+            EmbeddedPhotoPickerFeatureInfo.Builder()
+                .setLaunchTab(EmbeddedPhotoPickerFeatureInfo.TAB_ALBUMS)
+                .build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().startDestination)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID)
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testSetLaunchTabPhotosGridEmbeddedRuntime() {
+
+        val featureInfo =
+            EmbeddedPhotoPickerFeatureInfo.Builder()
+                .setLaunchTab(EmbeddedPhotoPickerFeatureInfo.TAB_IMAGES)
+                .build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().startDestination)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID)
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testLaunchTabEmbeddedRuntimeDefaultValue() {
+
+        val featureInfo = EmbeddedPhotoPickerFeatureInfo.Builder().build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().startDestination)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID)
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testLaunchTabUnsetEmbeddedRuntimeDefaultValue() {
+
+        val featureInfo =
+            EmbeddedPhotoPickerFeatureInfo.Builder()
+                .setLaunchTab(EmbeddedPhotoPickerFeatureInfo.TAB_UNSET)
+                .build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().startDestination)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID)
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS,
+        Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
+    )
+    fun testSetLaunchTabAlbumGridEmbeddedRuntime_withHightlightAlbum() {
+
+        val highlightAlbumName = MediaStore.PICK_IMAGES_HIGHLIGHT_ALBUM_CAMERA
+        val featureInfo =
+            EmbeddedPhotoPickerFeatureInfo.Builder()
+                .setLaunchTab(EmbeddedPhotoPickerFeatureInfo.TAB_ALBUMS)
+                .setHighlightAlbumId(highlightAlbumName)
+                .setHighlightType(MediaStore.PICK_IMAGES_HIGHLIGHT_TYPE_EXPANDED)
+                .build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().startDestination)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID)
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testHighlightAlbumIdEmbeddedRuntimeDefaultValue() {
+
+        val highlightAlbumName = MediaStore.PICK_IMAGES_HIGHLIGHT_ALBUM_CAMERA
+        val featureInfo =
+            EmbeddedPhotoPickerFeatureInfo.Builder()
+                .setHighlightAlbumId(highlightAlbumName)
+                .setHighlightType(MediaStore.PICK_IMAGES_HIGHLIGHT_TYPE_EXPANDED)
+                .build()
+
+        runTest {
+            val configurationManager =
+                ConfigurationManager(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    scope = this.backgroundScope,
+                    dispatcher = StandardTestDispatcher(this.testScheduler),
+                    deviceConfigProxy,
+                    sessionId = sessionId,
+                )
+            // Expect the default configuration
+            val expectedConfiguration =
+                PhotopickerConfiguration(
+                    runtimeEnv = PhotopickerRuntimeEnv.EMBEDDED,
+                    action = "",
+                    sessionId = sessionId,
+                )
+
+            val emissions = mutableListOf<PhotopickerConfiguration>()
+            backgroundScope.launch { configurationManager.configuration.toList(emissions) }
+
+            advanceTimeBy(100)
+            configurationManager.setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            assertThat(emissions.size).isEqualTo(2)
+            assertThat(emissions.first()).isEqualTo(expectedConfiguration)
+            assertThat(emissions.last().startDestination)
+                .isEqualTo(PhotopickerDestinations.HIGHLIGHT_ALBUM_MEDIA_GRID)
         }
     }
 

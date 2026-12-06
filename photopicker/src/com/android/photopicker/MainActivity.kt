@@ -32,8 +32,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.annotation.VisibleForTesting
-import androidx.compose.foundation.ComposeFoundationFlags
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -73,6 +73,12 @@ import com.android.photopicker.core.user.UserMonitor
 import com.android.photopicker.data.DataService
 import com.android.photopicker.data.model.Media
 import com.android.photopicker.extensions.canHandleGetContentIntentMimeTypes
+import com.android.photopicker.features.locationmetadata.LocationAwarePickerUriUtils
+import com.android.photopicker.features.locationmetadata.LocationConsentDialogOverlay
+import com.android.photopicker.features.locationmetadata.LocationMetadataFeature
+import com.android.photopicker.features.locationmetadata.LocationMetadataTelemetryMapper
+import com.android.photopicker.features.locationmetadata.LocationMetadataViewModel
+import com.android.photopicker.features.locationmetadata.LocationSharingState
 import com.android.photopicker.features.preparemedia.PrepareMediaFeature
 import com.android.photopicker.features.preparemedia.PrepareMediaResult
 import com.android.photopicker.features.preparemedia.PrepareMediaResult.PrepareMediaFailed
@@ -85,6 +91,7 @@ import dagger.hilt.android.scopes.ActivityRetainedScoped
 import javax.inject.Inject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
@@ -149,6 +156,12 @@ class MainActivity : Hilt_MainActivity() {
      * activity.
      */
     private var _prepareDeferred: CompletableDeferred<PrepareMediaResult> = CompletableDeferred()
+
+    private val isLocationMetadataFeatureEnabled: Boolean
+        get() = featureManager.get().isFeatureEnabled(LocationMetadataFeature::class.java)
+
+    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+    val locationMetadataViewModel: LocationMetadataViewModel by viewModels()
 
     /**
      * Public access to the deferred, behind a getter. (To ensure any access to this property always
@@ -216,9 +229,6 @@ class MainActivity : Hilt_MainActivity() {
         photopickerEventLogger = PhotopickerEventLogger(dataService)
         photopickerEventLogger.start(lifecycleScope, background, events.get())
 
-        // TODO(b/489370878): Remove disabling Compose Prefetch once it is stable
-        ComposeFoundationFlags.isPausableCompositionInPrefetchEnabled = false
-
         setContent {
             val photopickerConfiguration by
                 configurationManager.configuration.collectAsStateWithLifecycle()
@@ -233,7 +243,10 @@ class MainActivity : Hilt_MainActivity() {
                 PhotopickerTheme(config = photopickerConfiguration) {
                     if (photopickerConfiguration.runtimeEnv == PhotopickerRuntimeEnv.DESKTOP) {
                         PhotopickerDesktop(
-                            onDismissRequest = ::finish,
+                            onDismissRequest = {
+                                setResult(RESULT_CANCELED)
+                                finish()
+                            },
                             onMediaSelectionConfirmed = {
                                 lifecycleScope.launch {
                                     // Move the work off the UI dispatcher.
@@ -246,7 +259,10 @@ class MainActivity : Hilt_MainActivity() {
                         )
                     } else {
                         PhotopickerAppWithBottomSheet(
-                            onDismissRequest = ::finish,
+                            onDismissRequest = {
+                                setResult(RESULT_CANCELED)
+                                finish()
+                            },
                             onMediaSelectionConfirmed = {
                                 lifecycleScope.launch {
                                     // Move the work off the UI dispatcher.
@@ -257,6 +273,23 @@ class MainActivity : Hilt_MainActivity() {
                             obtainPreparerDeferred = { prepareDeferred },
                             disruptiveDataNotification,
                         )
+                    }
+
+                    /**
+                     * Shows a user consent dialog when the calling app requests location metadata
+                     * for the first time.
+                     *
+                     * This dialog is shown only once per app upon its first request for location
+                     * metadata, asking the user for their location sharing preference. While this
+                     * dialog is visible, and until the user makes a choice, all interactions with
+                     * the underlying PhotoPicker surface are blocked.
+                     *
+                     * After the user makes their choice, the location button status is updated
+                     * accordingly. The user can subsequently change their choice at any time using
+                     * the location button on the PhotoPicker.
+                     */
+                    if (isLocationMetadataFeatureEnabled) {
+                        LocationConsentDialogOverlay(locationMetadataViewModel)
                     }
                 }
             }
@@ -336,6 +369,19 @@ class MainActivity : Hilt_MainActivity() {
         super.finish()
     }
 
+    override fun onStop() {
+        super.onStop()
+
+        if (isLocationMetadataFeatureEnabled) {
+            // Launch on an independent scope.
+            // The Activity's lifecycleScope might be cancelled immediately
+            // after onStop if the app is being swiped from recents.
+            CoroutineScope(background).launch {
+                locationMetadataViewModel.persistLocationSharingChoice()
+            }
+        }
+    }
+
     /** Dispatches an event to log all the final state details of the picker */
     private fun reportSessionInfo(wasReferred: Boolean = false) {
         val pickerStatus =
@@ -354,6 +400,27 @@ class MainActivity : Hilt_MainActivity() {
                 Telemetry.PickerCloseMethod.SWIPE_DOWN
             }
 
+        val isLocationMetadataAccessRequested =
+            configurationManager.configuration.value.locationMetadataAccessRequested
+
+        val locationButtonInitialState =
+            if (isLocationMetadataFeatureEnabled && isLocationMetadataAccessRequested) {
+                LocationMetadataTelemetryMapper.map(
+                    state = locationMetadataViewModel.locationSharingInitialState.value
+                )
+            } else {
+                Telemetry.LocationSharingState.LOCATION_SHARING_STATE_UNSPECIFIED
+            }
+
+        val locationButtonFinalState =
+            if (isLocationMetadataFeatureEnabled && isLocationMetadataAccessRequested) {
+                LocationMetadataTelemetryMapper.map(
+                    state = locationMetadataViewModel.locationSharingState.value
+                )
+            } else {
+                Telemetry.LocationSharingState.LOCATION_SHARING_STATE_UNSPECIFIED
+            }
+
         dispatchReportPhotopickerSessionInfoEvent(
             coroutineScope = lifecycleScope,
             lazyEvents = events,
@@ -363,6 +430,8 @@ class MainActivity : Hilt_MainActivity() {
             lazyMediaSelection = selection,
             pickerStatus = pickerStatus,
             pickerCloseMethod = pickerCloseMethod,
+            locationButtonInitialState = locationButtonInitialState,
+            locationButtonFinalState = locationButtonFinalState,
         )
     }
 
@@ -387,51 +456,46 @@ class MainActivity : Hilt_MainActivity() {
                 checkNotNull(callingPackageUid) {
                     "Photopicker cannot run in permission mode without Intent.EXTRA_UID set."
                 }
-                callingPackage =
-                    callingPackageUid.let {
-                        // In the case of multiple packages sharing a uid, use the first one.
-                        pm.getPackagesForUid(it)?.first()
-                    }
+                callingPackage = callingPackageUid.let {
+                    // In the case of multiple packages sharing a uid, use the first one.
+                    pm.getPackagesForUid(it)?.first()
+                }
             }
 
             // Extract the caller from the activity class inputs
             else -> {
                 callingPackage = getCallingPackage()
-                callingPackageUid =
-                    callingPackage?.let {
-                        try {
-                            if (SdkLevel.isAtLeastT()) {
-                                // getPackageUid API is T+
-                                pm.getPackageUid(it, PackageInfoFlags.of(0))
-                            } else {
-                                // Fallback for S or lower
-                                pm.getPackageUid(it, /* flags= */ 0)
-                            }
-                        } catch (e: NameNotFoundException) {
-                            null
+                callingPackageUid = callingPackage?.let {
+                    try {
+                        if (SdkLevel.isAtLeastT()) {
+                            // getPackageUid API is T+
+                            pm.getPackageUid(it, PackageInfoFlags.of(0))
+                        } else {
+                            // Fallback for S or lower
+                            pm.getPackageUid(it, /* flags= */ 0)
                         }
+                    } catch (e: NameNotFoundException) {
+                        null
                     }
+                }
             }
         }
 
-        val callingPackageLabel: String? =
-            callingPackage?.let {
-                try {
-                    if (SdkLevel.isAtLeastT()) {
-                        // getApplicationInfo API is T+
-                        pm.getApplicationLabel(
-                                pm.getApplicationInfo(it, ApplicationInfoFlags.of(0))
-                            )
-                            .toString() // convert CharSequence to String
-                    } else {
-                        // Fallback for S or lower
-                        pm.getApplicationLabel(pm.getApplicationInfo(it, /* flags= */ 0))
-                            .toString() // convert CharSequence to String
-                    }
-                } catch (e: NameNotFoundException) {
-                    null
+        val callingPackageLabel: String? = callingPackage?.let {
+            try {
+                if (SdkLevel.isAtLeastT()) {
+                    // getApplicationInfo API is T+
+                    pm.getApplicationLabel(pm.getApplicationInfo(it, ApplicationInfoFlags.of(0)))
+                        .toString() // convert CharSequence to String
+                } else {
+                    // Fallback for S or lower
+                    pm.getApplicationLabel(pm.getApplicationInfo(it, /* flags= */ 0))
+                        .toString() // convert CharSequence to String
                 }
+            } catch (e: NameNotFoundException) {
+                null
             }
+        }
         configurationManager.setCaller(
             callingPackage = callingPackage,
             callingPackageUid = callingPackageUid,
@@ -538,7 +602,33 @@ class MainActivity : Hilt_MainActivity() {
 
         val resultData = Intent()
 
-        val uris: MutableList<Uri> = selection.map { it.mediaUri }.toMutableList()
+        val config = configurationManager.configuration.value
+
+        val locationState =
+            if (isLocationMetadataFeatureEnabled) {
+                locationMetadataViewModel.locationSharingState.value
+            } else null
+
+        // If the user's location sharing preference is not yet initialized (Uninitialized),
+        // is still loading (Loading), or no user choice preference is found yet (Crash/NoState),
+        // location sharing will default to false.
+        val isLocationSharedByUser =
+            (locationState as? LocationSharingState.Loaded)?.isLocationEnabled ?: false
+
+        val shouldModifyUrisForLocation =
+            isLocationMetadataFeatureEnabled &&
+                config.locationMetadataAccessRequested &&
+                isLocationSharedByUser
+
+        // Map the selected Media objects to their modified URIs
+        val uris: MutableList<Uri> =
+            selection
+                .map { item ->
+                    if (shouldModifyUrisForLocation)
+                        LocationAwarePickerUriUtils.modifyUriForLocation(item.mediaUri)
+                    else item.mediaUri
+                }
+                .toMutableList()
 
         if (!canSelectMultiple) {
             // For Single selection set the Uri on the intent directly.

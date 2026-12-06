@@ -19,8 +19,13 @@
     xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <string name="photopicker_preloading_dialog_title" msgid="5873072481166085925">"Příprava vámi vybraných médií"</string>
     <string name="photopicker_preloading_progress_message" msgid="2040744085284344354">"Připraveno: <xliff:g id="NUMBER_PRELOADED">%1$d</xliff:g> z <xliff:g id="NUMBER_TOTAL">%2$d</xliff:g>"</string>
-    <string name="photopicker_preloading_dialog_error_title" msgid="9143648403177687062">"Některé fotografie nelze načíst"</string>
-    <string name="photopicker_preloading_dialog_error_message" msgid="1467289671708199538">"Zkuste to později. Fotky budou k dispozici po vyřešení tohoto problému."</string>
+    <string name="photopicker_preloading_error_single_photo_unavailable" msgid="5472242286761909388">"1 fotka není k dispozici"</string>
+    <string name="photopicker_preloading_error_some_photos_unavailable" msgid="1862232862681496032">"Některé fotky nejsou k dispozici"</string>
+    <string name="photopicker_preloading_error_single_video_unavailable" msgid="3850719602655702872">"1 video není k dispozici"</string>
+    <string name="photopicker_preloading_error_some_videos_unavailable" msgid="3154816377436452529">"Některá videa nejsou k dispozici"</string>
+    <string name="photopicker_preloading_error_some_photos_and_videos_unavailable" msgid="1545887244661617128">"Některé fotky a videa nejsou k dispozici"</string>
+    <string name="photopicker_preloading_error_single_photo_and_video_unavailable" msgid="8199657883368468579">"Fotka a video nejsou k dispozici"</string>
+    <string name="photopicker_preloading_error_message" msgid="5931908946527287887">"Fotky a videa budou k dispozici po vyřešení tohoto problému."</string>
     <string name="photopicker_banner_cloud_media_available_title" msgid="3630564281302679941">"Teď jsou zde zahrnuty zálohované fotky"</string>
     <string name="photopicker_banner_backed_up_cloud_media_available_title" msgid="2981612454807480612">"Teď jsou zahrnuté zálohované fotky a videa"</string>
     <string name="photopicker_banner_cloud_media_available_message" msgid="6224134038092008505">"Můžete vybrat fotky z účtu <xliff:g id="USER_ACCOUNT">%2$s</xliff:g> aplikace <xliff:g id="APP_NAME">%1$s</xliff:g>"</string>
@@ -28,10 +33,10 @@
     <string name="photopicker_banner_cloud_choose_account_title" msgid="286679907089224434">"Vyberte účet <xliff:g id="APP_NAME">%1$s</xliff:g>"</string>
     <string name="photopicker_banner_cloud_choose_account_message" msgid="5173210485511611652">"Pokud sem chcete zahrnout fotky z aplikace <xliff:g id="APP_NAME">%1$s</xliff:g>, vyberte v aplikaci účet"</string>
     <string name="photopicker_banner_cloud_choose_account_button" msgid="3407910358624445230">"Vybrat účet"</string>
-    <string name="photopicker_banner_cloud_choose_provider_title" msgid="992613053341538886">"Vyberte cloudovou mediální aplikaci"</string>
-    <string name="photopicker_banner_cloud_choose_media_app_title" msgid="4617404743357701854">"Vyberte cloudovou mediální aplikaci"</string>
+    <string name="photopicker_banner_cloud_choose_provider_title" msgid="992613053341538886">"Vyberte cloudovou aplikaci pro média"</string>
+    <string name="photopicker_banner_cloud_choose_media_app_title" msgid="4617404743357701854">"Vyberte cloudovou aplikaci pro média"</string>
     <string name="photopicker_banner_cloud_choose_provider_message" msgid="1102889303996108506">"Pokud sem chcete zahrnout zálohované fotky, v Nastavení vyberte cloudovou mediální aplikaci"</string>
-    <string name="photopicker_banner_cloud_choose_media_app_message" msgid="1120660377934674227">"Pokud chcete vidět i zálohované fotky a videa, vyberte cloudovou mediální aplikaci"</string>
+    <string name="photopicker_banner_cloud_choose_media_app_message" msgid="1120660377934674227">"Pokud chcete vidět i zálohované fotky a videa, vyberte cloudovou aplikaci pro média"</string>
     <string name="photopicker_banner_cloud_choose_app_button" msgid="8228365266860220123">"Vybrat aplikaci"</string>
     <string name="photopicker_banner_cloud_select_account_title" msgid="1501971744492412225">"K zobrazení fotek a videí je potřeba účet"</string>
     <string name="photopicker_banner_cloud_select_account_message" msgid="3907749550609192239">"Pokud chcete zobrazit zálohované fotky a videa, vyberte nebo přidejte účet v aplikaci <xliff:g id="APP_NAME">%1$s</xliff:g>"</string>

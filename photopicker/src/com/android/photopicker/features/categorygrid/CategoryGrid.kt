@@ -30,7 +30,6 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +56,8 @@ import com.android.photopicker.R
 import com.android.photopicker.core.components.MediaGridItem
 import com.android.photopicker.core.components.mediaGrid
 import com.android.photopicker.core.configuration.LocalPhotopickerConfiguration
+import com.android.photopicker.core.configuration.PhotopickerRuntimeEnv
+import com.android.photopicker.core.embedded.LocalEmbeddedState
 import com.android.photopicker.core.events.Event
 import com.android.photopicker.core.events.LocalEvents
 import com.android.photopicker.core.events.Telemetry
@@ -73,6 +74,7 @@ import com.android.photopicker.extensions.navigateToMediaSetGrid
 import com.android.photopicker.extensions.navigateToPhotoGrid
 import com.android.photopicker.features.navigationbar.NavigationBarButton
 import com.android.photopicker.features.photogrid.PhotoGridFeature
+import com.android.providers.media.flags.Flags
 import kotlinx.coroutines.launch
 
 /** The number of grid cells per row for Phone / narrow layouts */
@@ -85,14 +87,17 @@ private val CELLS_PER_ROW_EXPANDED_FOR_CATEGORY_GRID = 3
 private val MEASUREMENT_HORIZONTAL_CELL_SPACING_CATEGORY_GRID = 16.dp
 
 /**
- * Primary composable for drawing the main Category Grid on [PhotopickerDestinations.ALBUM_GRID]
+ * Primary composable for drawing the main Category Grid on [PhotopickerDestinations.CATEGORY_GRID]
  *
  * @param viewModel - A viewModel override for the composable. Normally, this is fetched via hilt
  *   from the backstack entry by using obtainViewModel()
  */
 @Composable
-fun CategoryGrid(viewModel: CategoryGridViewModel = obtainViewModel()) {
-    val itemsFlow = remember { viewModel.getCategoriesAndAlbums() }
+fun CategoryGrid(
+    viewModel: CategoryGridViewModel =
+        obtainViewModel(isSessionScoped = Flags.photopickerLatencyImprovementsPhaseOne())
+) {
+    val itemsFlow = viewModel.categoriesAndAlbumsFlow
     val items = itemsFlow.collectAsLazyPagingItems()
     val navController = LocalNavController.current
     val featureManager = LocalFeatureManager.current
@@ -109,33 +114,47 @@ fun CategoryGrid(viewModel: CategoryGridViewModel = obtainViewModel()) {
             else -> false
         }
 
-    val previouslySelectedItem by viewModel.previouslySelectedItem.collectAsStateWithLifecycle()
-    Column(
-        modifier =
-            Modifier.fillMaxSize().pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, dragAmount ->
-                        val adjustedDragAmount =
-                            if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
-                        if (adjustedDragAmount > 0) {
-                            // Positive adjusted drag amount indicates navigate to photo grid
-                            if (featureManager.isFeatureEnabled(PhotoGridFeature::class.java)) {
-                                navController.navigateToPhotoGrid()
-                                // Dispatch UI event to indicate switching to photos tab
-                                scope.launch {
-                                    events.dispatch(
-                                        Event.LogPhotopickerUIEvent(
-                                            FeatureToken.CATEGORY_GRID.token,
-                                            configuration.sessionId,
-                                            configuration.callingPackageUid ?: -1,
-                                            Telemetry.UiEvent.SWITCH_PICKER_TAB,
-                                        )
+    // Modifier applied when Category grid to photo grid navigation is disabled
+    val baseModifier = Modifier.fillMaxSize()
+    // Modifier applied when Category grid to photo grid navigation is enabled
+    val modifierWithNavigation =
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            detectHorizontalDragGestures(
+                onHorizontalDrag = { _, dragAmount ->
+                    val adjustedDragAmount =
+                        if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
+                    if (adjustedDragAmount > 0) {
+                        // Positive adjusted drag amount indicates navigate to photo grid
+                        if (featureManager.isFeatureEnabled(PhotoGridFeature::class.java)) {
+                            navController.navigateToPhotoGrid()
+                            // Dispatch UI event to indicate switching to photos tab
+                            scope.launch {
+                                events.dispatch(
+                                    Event.LogPhotopickerUIEvent(
+                                        FeatureToken.CATEGORY_GRID.token,
+                                        configuration.sessionId,
+                                        configuration.callingPackageUid ?: -1,
+                                        Telemetry.UiEvent.SWITCH_PICKER_TAB,
                                     )
-                                }
+                                )
                             }
                         }
                     }
-                )
+                }
+            )
+        }
+
+    val isExpanded = LocalEmbeddedState.current?.isExpanded ?: false
+    val isEmbedded = configuration.runtimeEnv == PhotopickerRuntimeEnv.EMBEDDED
+    val isEmbeddedAndCollapsed = isEmbedded && !isExpanded
+
+    val previouslySelectedItem by viewModel.previouslySelectedItem.collectAsStateWithLifecycle()
+    Column(
+        modifier =
+            if (isEmbeddedAndCollapsed) {
+                baseModifier
+            } else {
+                modifierWithNavigation
             }
     ) {
         // Invoke the composable for Category Grid. OnClick uses the navController to navigate to
@@ -225,7 +244,7 @@ fun CategoryButton(modifier: Modifier, params: LocationParams, iconModifier: Mod
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-    val isCurrentRouteSelected = currentRoute == PhotopickerDestinations.ALBUM_GRID.route
+    val isCurrentRouteSelected = currentRoute == PhotopickerDestinations.CATEGORY_GRID.route
 
     val onTabClick: () -> Unit = {
         // Dispatch UI event to denote switching to category tab

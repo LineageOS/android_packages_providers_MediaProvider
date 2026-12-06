@@ -16,11 +16,13 @@
 
 package com.android.photopicker.features.preview
 
+import android.provider.MediaStore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,20 +32,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -51,6 +59,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,30 +71,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.android.photopicker.R
+import com.android.photopicker.core.MEASUREMENT_DESKTOP_CORNER_RADIUS
+import com.android.photopicker.core.MEASUREMENT_DESKTOP_MAX_HEIGHT
+import com.android.photopicker.core.MEASUREMENT_DESKTOP_MAX_WIDTH
 import com.android.photopicker.core.components.PinchToZoomEvent
 import com.android.photopicker.core.components.pinchToZoom
 import com.android.photopicker.core.configuration.LocalPhotopickerConfiguration
 import com.android.photopicker.core.configuration.PhotopickerConfiguration
+import com.android.photopicker.core.configuration.PhotopickerRuntimeEnv
 import com.android.photopicker.core.events.Event
 import com.android.photopicker.core.events.Events
 import com.android.photopicker.core.events.LocalEvents
 import com.android.photopicker.core.events.Telemetry
 import com.android.photopicker.core.features.FeatureToken
+import com.android.photopicker.core.features.LocalFeatureManager
 import com.android.photopicker.core.features.Location
+import com.android.photopicker.core.features.LocationParams
 import com.android.photopicker.core.glide.RESOLUTION_REQUESTED
 import com.android.photopicker.core.glide.Resolution
 import com.android.photopicker.core.glide.loadMedia
@@ -97,8 +117,13 @@ import com.android.photopicker.core.selection.SelectionStrategy.Companion.determ
 import com.android.photopicker.core.theme.CustomAccentColorScheme
 import com.android.photopicker.core.theme.LocalFixedAccentColors
 import com.android.photopicker.data.model.Media
+import com.android.photopicker.data.model.SelectionDisabledReason
 import com.android.photopicker.extensions.getOrNull
 import com.android.photopicker.extensions.navigateToPreviewSelection
+import com.android.photopicker.features.edit.EditFeature
+import com.android.photopicker.features.edit.isEditable
+import com.android.photopicker.features.overflowmenu.OverflowMenu
+import com.android.photopicker.features.overflowmenu.OverflowMenuItemWithIcon
 import com.android.photopicker.util.HierarchicalFocusCoordinator
 import com.android.photopicker.util.LocalLocalizationHelper
 import com.android.photopicker.util.MEASUREMENT_DISABLED_GRADIENT_ALPHA
@@ -108,6 +133,9 @@ import com.android.photopicker.util.rememberActiveFocusRequester
 import java.text.DateFormat
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+private val PREVIEW_TOP_BAR_PADDING =
+    PaddingValues(top = 16.dp, bottom = 4.dp, start = 8.dp, end = 4.dp)
 
 /**
  * Entry point for the [PhotopickerDestinations.PREVIEW_SELECTION] and
@@ -169,35 +197,57 @@ fun PreviewSelection(
             localizationHelper.getLocalizedDateTimeFormatter(DateFormat.MEDIUM, DateFormat.SHORT)
         val navController = LocalNavController.current
 
-        Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+        val isDesktop = config.runtimeEnv == PhotopickerRuntimeEnv.DESKTOP
+        Surface(
+            modifier =
+                if (isDesktop) {
+                    Modifier.fillMaxSize()
+                        .wrapContentSize(Alignment.Center)
+                        .sizeIn(
+                            maxWidth = MEASUREMENT_DESKTOP_MAX_WIDTH,
+                            maxHeight = MEASUREMENT_DESKTOP_MAX_HEIGHT,
+                        )
+                        .fillMaxSize()
+                } else {
+                    Modifier.fillMaxSize()
+                },
+            color = Color.Black,
+            shape =
+                if (isDesktop) {
+                    RoundedCornerShape(MEASUREMENT_DESKTOP_CORNER_RADIUS)
+                } else {
+                    RectangleShape
+                },
+        ) {
+
+            /** SnackbarHost api for launching Snackbars */
+            val snackbarHostState = remember { SnackbarHostState() }
+
+            // Page count equal to size of selection
+            val state = rememberPagerState { selection.itemCount }
+
             Column(
                 modifier =
-                    // This is inside an edge-to-edge dialog, so apply padding to ensure the
-                    // UI buttons stay above the navigation bar.
-                    Modifier.windowInsetsPadding(
-                        WindowInsets.systemBars.only(WindowInsetsSides.Vertical)
-                    )
-            ) {
-                Row(
-                    modifier =
-                        Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp, start = 8.dp)
-                ) {
-                    // back button
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            // For accessibility
-                            contentDescription = stringResource(R.string.photopicker_back_option),
-                            tint = Color.White,
+                    if (isDesktop) {
+                        Modifier
+                    } else {
+                        // This is inside an edge-to-edge dialog, so apply padding to ensure the
+                        // UI buttons stay above the navigation bar.
+                        Modifier.windowInsetsPadding(
+                            WindowInsets.systemBars.only(WindowInsetsSides.Vertical)
                         )
                     }
-                }
+            ) {
+                val currentMedia = selection.getOrNull(index = state.currentPage)
+                LaunchedEffect(currentMedia) { viewModel.setCurrentMedia(currentMedia) }
 
-                /** SnackbarHost api for launching Snackbars */
-                val snackbarHostState = remember { SnackbarHostState() }
-
-                // Page count equal to size of selection
-                val state = rememberPagerState { selection.itemCount }
+                PreviewTopBar(
+                    navController = navController,
+                    snackbarHostState = snackbarHostState,
+                    config = config,
+                    currentMedia = currentMedia,
+                    currentSelection = currentSelection,
+                )
 
                 Box(
                     modifier =
@@ -241,7 +291,7 @@ fun PreviewSelection(
                                 modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp),
                                 onClick = {
                                     val media = selection.getOrNull(index = state.currentPage)
-                                    media?.let { viewModel.toggleInSelection(it, {}) }
+                                    media?.let { viewModel.toggleInSelection(it) }
                                 },
                             ) {
                                 if (
@@ -328,11 +378,34 @@ fun PreviewSelection(
                     val isSingleSelectSinglePreviewMode =
                         config.selectionLimit == 1 && previewSingleItem
 
+                    val selectionBatchSizeLimitExceededMessage =
+                        SelectionDisabledReason.getSelectionBatchSizeLimitExceededMessage(
+                            config,
+                            localizationHelper,
+                            resources,
+                        )
+
+                    val onBatchSizeLimitExceeded: () -> Unit = {
+                        selectionBatchSizeLimitExceededMessage?.let {
+                            scope.launch { snackbarHostState.showSnackbar(it) }
+                        }
+                    }
+
+                    val onSuccessInSingleSelect: () -> Unit = {
+                        scope.launch {
+                            events.dispatch(
+                                Event.MediaSelectionConfirmed(FeatureToken.PREVIEW.token)
+                            )
+                        }
+                    }
+
                     FilledTonalButton(
                         onClick = {
                             if (isSingleSelectSinglePreviewMode) {
                                 val media = selection.getOrNull(index = state.currentPage)
                                 media?.let {
+                                    // If an item has a disabledReason, it failed item-level
+                                    // restrictions (e.g. max size, duration, resolution).
                                     if (it.disabledReason != null) {
                                         val message =
                                             it.disabledReason!!.getDisabledMessage(
@@ -342,14 +415,15 @@ fun PreviewSelection(
                                             )
                                         scope.launch { snackbarHostState.showSnackbar(message) }
                                     } else {
-                                        viewModel.toggleInSelection(it, {})
-                                        scope.launch {
-                                            events.dispatch(
-                                                Event.MediaSelectionConfirmed(
-                                                    FeatureToken.PREVIEW.token
-                                                )
-                                            )
-                                        }
+                                        // Item is selectable, but its selection might still
+                                        // fail due to batch-level selection restrictions
+                                        // (e.g. batch size limit).
+                                        viewModel.toggleInSelection(
+                                            media = it,
+                                            onSuccess = onSuccessInSingleSelect,
+                                            onSelectionLimitExceeded = {},
+                                            onBatchSizeLimitExceeded = onBatchSizeLimitExceeded,
+                                        )
                                     }
                                 }
                             } else {
@@ -393,10 +467,10 @@ private fun SelectionButton(
         onClick = {
             if (currentSelection.size > 0 && viewModel.selectionSnapshot.value.size > 0) {
                 // Deselect All in current selection
-                viewModel.toggleInSelection(currentSelection, {})
+                viewModel.toggleInSelection(currentSelection)
             } else {
                 // Select All in snapshot
-                viewModel.toggleInSelection(viewModel.selectionSnapshot.value, {})
+                viewModel.toggleInSelection(viewModel.selectionSnapshot.value)
             }
         },
         colors =
@@ -480,15 +554,21 @@ private fun PreviewPager(
                     val contentDescription = "$mediaDescription $pageDescription"
                     when (media) {
                         is Media.Image -> ImageUi(media, singleItemPreview, contentDescription)
-                        is Media.Video ->
-                            VideoUi(
-                                media,
-                                audioIsMuted.value,
-                                { audioIsMuted.value = it },
-                                snackbarHostState,
-                                singleItemPreview,
-                                contentDescription,
-                            )
+                        is Media.Video -> {
+                            // Only compose the active page. The remote player controller only
+                            // supports a single active session, and prefetching adjacent pages
+                            // would cause conflicts.
+                            if (state.currentPage == page) {
+                                VideoUi(
+                                    media,
+                                    audioIsMuted.value,
+                                    { audioIsMuted.value = it },
+                                    snackbarHostState,
+                                    singleItemPreview,
+                                    contentDescription,
+                                )
+                            }
+                        }
                     }
 
                     if (media.disabledReason != null) {
@@ -630,4 +710,180 @@ private suspend fun logPreviewSelectionButtonClicked(
             Telemetry.UiEvent.PICKER_CLICK_VIEW_SELECTED,
         )
     )
+}
+
+/**
+ * Composable that renders the preview overflow menu option for HEIF image transcoding ("Use
+ * supported format") for a specific media item.
+ *
+ * @param params The [LocationParams] provided to the location composable, such as click actions.
+ * @param viewModel The [PreviewViewModel] providing the active media state.
+ */
+@Composable
+fun PreviewHeifTranscodeMenuItem(
+    params: LocationParams,
+    viewModel: PreviewViewModel = obtainViewModel(),
+) {
+    val currentMedia by viewModel.currentMedia.collectAsStateWithLifecycle()
+    val imagesToTranscode by viewModel.imagesToTranscode.collectAsStateWithLifecycle()
+
+    val config = LocalPhotopickerConfiguration.current
+    val media = currentMedia
+    val selection = LocalSelection.current
+    val currentSelection by selection.flow.collectAsStateWithLifecycle()
+
+    val isSelectedHeifImage =
+        media != null &&
+            currentSelection.contains(media) &&
+            media is Media.Image &&
+            Media.isHeifOrHeicMimeType(media.mimeType)
+
+    if (!config.flags.ENABLE_PICKER_HEIF_IMAGE_TRANSCODING || !isSelectedHeifImage) return
+
+    val clickAction = params as? LocationParams.WithClickAction
+
+    val useSupportedFormatChecked =
+        remember(imagesToTranscode, media) { imagesToTranscode.contains(media) }
+
+    val accessibilityDescription =
+        stringResource(
+            if (useSupportedFormatChecked) R.string.photopicker_preview_menu_use_supported_format_on
+            else R.string.photopicker_preview_menu_use_supported_format_off
+        )
+
+    OverflowMenuItemWithIcon(
+        label = stringResource(R.string.photopicker_preview_menu_use_supported_format),
+        onClick = {
+            viewModel.toggleImageTranscoding(media)
+            clickAction?.onClick()
+        },
+        modifier = Modifier.clearAndSetSemantics { contentDescription = accessibilityDescription },
+        leadingIcon = { Icon(imageVector = Icons.Outlined.Compare, contentDescription = null) },
+        trailingIcon = {
+            if (useSupportedFormatChecked) {
+                Icon(imageVector = Icons.Default.Check, contentDescription = null)
+            }
+        },
+    )
+}
+
+/**
+ * Renders the top-bar overflow menu for the preview screen. The menu is conditionally shown when
+ * viewing a HEIF/HEIC image with HEIF transcoding enabled or when viewing an editable media item
+ * with image editing enabled.
+ */
+@Composable
+private fun PreviewOverflowMenu() {
+    val overflowMenuDescription =
+        stringResource(R.string.photopicker_preview_overflow_menu_description)
+    MaterialTheme(
+        colorScheme =
+            MaterialTheme.colorScheme.copy(surfaceContainerHigh = Color.Black.copy(alpha = 0.6f)),
+        shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp)),
+    ) {
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
+            OverflowMenu(
+                location = Location.PREVIEW_OVERFLOW_MENU_ITEMS,
+                modifier = Modifier.semantics { contentDescription = overflowMenuDescription },
+            )
+        }
+    }
+}
+
+/**
+ * Renders the back button for the preview screen.
+ *
+ * @param navController The [NavController] used to navigate back.
+ * @param snackbarHostState The [SnackbarHostState] used to dismiss any active snackbars before
+ *   navigating.
+ */
+@Composable
+private fun PreviewBackButton(navController: NavController, snackbarHostState: SnackbarHostState) {
+    IconButton(
+        onClick = {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            navController.popBackStack()
+        }
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            // For accessibility
+            contentDescription = stringResource(R.string.photopicker_back_option),
+            tint = Color.White,
+        )
+    }
+}
+
+/** Checks if the overflow menu is available for the given configuration. */
+private fun isOverflowMenuAvailable(config: PhotopickerConfiguration): Boolean {
+    if (config.runtimeEnv != PhotopickerRuntimeEnv.ACTIVITY) {
+        return false
+    }
+
+    // Media Prepare is not available in permission mode.
+    if (config.action == MediaStore.ACTION_USER_SELECT_IMAGES_FOR_APP) {
+        return false
+    }
+
+    return true
+}
+
+/**
+ * Renders the top-bar for the preview screen. The bar includes a back button and conditionally
+ * shows an overflow menu if the currently viewed item is a HEIF/HEIC image and transcoding is
+ * enabled, or if image editing is enabled for an editable media item.
+ *
+ * @param navController The [NavController] used to navigate back.
+ * @param snackbarHostState The [SnackbarHostState] to manage snackbars.
+ * @param config The [PhotopickerConfiguration] of the session.
+ * @param currentMedia The [Media] item currently active in the preview.
+ * @param currentSelection The set of [Media] items currently selected in the session.
+ */
+@Composable
+fun PreviewTopBar(
+    navController: NavController,
+    snackbarHostState: SnackbarHostState,
+    config: PhotopickerConfiguration,
+    currentMedia: Media?,
+    currentSelection: Set<Media>,
+) {
+    val isEditFeatureEnabled = LocalFeatureManager.current.isFeatureEnabled(EditFeature::class.java)
+    val showHeifTranscodingMenuItem =
+        remember(config, currentMedia, currentSelection) {
+            val isSelected = currentMedia != null && currentSelection.contains(currentMedia)
+            val isHeifAndHeicTranscodingEnabled = config.flags.ENABLE_PICKER_HEIF_IMAGE_TRANSCODING
+
+            isSelected &&
+                isHeifAndHeicTranscodingEnabled &&
+                currentMedia is Media.Image &&
+                Media.isHeifOrHeicMimeType(currentMedia.mimeType)
+        }
+    val showDownloadMenuItem = isEditFeatureEnabled && currentMedia.isEditable()
+
+    val showOverflowMenu =
+        isOverflowMenuAvailable(config) && (showHeifTranscodingMenuItem || showDownloadMenuItem)
+
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(PREVIEW_TOP_BAR_PADDING),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PreviewBackButton(navController, snackbarHostState)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LocalFeatureManager.current.composeLocation(
+                Location.PREVIEW_TOP_BAR_ACTIONS,
+                modifier = Modifier,
+                params =
+                    object : LocationParams.WithMedia {
+                        override val media = currentMedia
+                    },
+            )
+            if (showOverflowMenu) {
+                PreviewOverflowMenu()
+            }
+        }
+    }
 }

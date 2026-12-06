@@ -19,8 +19,13 @@
     xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <string name="photopicker_preloading_dialog_title" msgid="5873072481166085925">"درحال آماده‌سازی رسانه انتخاب‌شده"</string>
     <string name="photopicker_preloading_progress_message" msgid="2040744085284344354">"‫<xliff:g id="NUMBER_PRELOADED">%1$d</xliff:g> مورد از <xliff:g id="NUMBER_TOTAL">%2$d</xliff:g> مورد آماده است"</string>
-    <string name="photopicker_preloading_dialog_error_title" msgid="9143648403177687062">"نمی‌توان برخی‌از عکس‌ها را بار کرد"</string>
-    <string name="photopicker_preloading_dialog_error_message" msgid="1467289671708199538">"بعداً دوباره امتحان کنید. عکس‌هایتان پس‌از رفع مشکل دردسترس خواهد بود."</string>
+    <string name="photopicker_preloading_error_single_photo_unavailable" msgid="5472242286761909388">"‫۱ عکس دردسترس نیست"</string>
+    <string name="photopicker_preloading_error_some_photos_unavailable" msgid="1862232862681496032">"برخی‌از عکس‌ها دردسترس نیستند"</string>
+    <string name="photopicker_preloading_error_single_video_unavailable" msgid="3850719602655702872">"‫۱ ویدیو دردسترس نیست"</string>
+    <string name="photopicker_preloading_error_some_videos_unavailable" msgid="3154816377436452529">"برخی‌از ویدیوها دردسترس نیستند"</string>
+    <string name="photopicker_preloading_error_some_photos_and_videos_unavailable" msgid="1545887244661617128">"برخی‌از عکس‌ها و ویدیوها دردسترس نیستند"</string>
+    <string name="photopicker_preloading_error_single_photo_and_video_unavailable" msgid="8199657883368468579">"عکس و ویدیو دردسترس نیست"</string>
+    <string name="photopicker_preloading_error_message" msgid="5931908946527287887">"پس‌از رفع مشکل، عکس‌ها و ویدیوها دردسترس خواهند بود."</string>
     <string name="photopicker_banner_cloud_media_available_title" msgid="3630564281302679941">"عکس‌های پشتیبان‌گیری‌شده اکنون اضافه شده‌اند"</string>
     <string name="photopicker_banner_backed_up_cloud_media_available_title" msgid="2981612454807480612">"عکس‌ها و ویدیوهای پشتیبان‌گیری‌شده اکنون اضافه شده‌اند"</string>
     <string name="photopicker_banner_cloud_media_available_message" msgid="6224134038092008505">"می‌توانید عکس‌های حساب <xliff:g id="APP_NAME">%1$s</xliff:g>‏ (<xliff:g id="USER_ACCOUNT">%2$s</xliff:g>) را انتخاب کنید"</string>
@@ -29,7 +34,7 @@
     <string name="photopicker_banner_cloud_choose_account_message" msgid="5173210485511611652">"برای افزودن عکس‌های <xliff:g id="APP_NAME">%1$s</xliff:g> در اینجا، یکی از حساب‌ها را در برنامه انتخاب کنید"</string>
     <string name="photopicker_banner_cloud_choose_account_button" msgid="3407910358624445230">"انتخاب حساب"</string>
     <string name="photopicker_banner_cloud_choose_provider_title" msgid="992613053341538886">"برنامه رسانه ابری انتخاب کنید"</string>
-    <string name="photopicker_banner_cloud_choose_media_app_title" msgid="4617404743357701854">"برنامه رسانه ابری انتخاب کنید"</string>
+    <string name="photopicker_banner_cloud_choose_media_app_title" msgid="4617404743357701854">"انتخاب کردن برنامه رسانه ابری"</string>
     <string name="photopicker_banner_cloud_choose_provider_message" msgid="1102889303996108506">"برای افزودن عکس‌های پشتیبان‌گیری‌شده در اینجا، یکی از برنامه‌های رسانه ابری را در «تنظیمات» انتخاب کنید"</string>
     <string name="photopicker_banner_cloud_choose_media_app_message" msgid="1120660377934674227">"برای دیدن عکس‌ها و ویدیوهای پشتیبان‌گیری‌شده‌تان، برنامه رسانه ابری را انتخاب کنید"</string>
     <string name="photopicker_banner_cloud_choose_app_button" msgid="8228365266860220123">"انتخاب برنامه"</string>

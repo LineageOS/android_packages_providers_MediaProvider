@@ -41,6 +41,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
+import com.android.providers.media.backupandrestore.BackupExecutor;
+import com.android.providers.media.backupandrestore.TestBackupExecutor;
 import com.android.providers.media.cloudproviders.CloudProviderPrimary;
 import com.android.providers.media.cloudproviders.FlakyCloudProvider;
 import com.android.providers.media.dao.FileRow;
@@ -66,7 +68,6 @@ public class IsolatedContext extends ContextWrapper {
 
     private PackageManager mSpyPackageManager;
     private Map<String, ApplicationInfo> mPackageNameToAppInfoMap = new HashMap<>();
-    private boolean mByPassTargetSdkCheckForTrash;
     private boolean mByPassManageExternalStorageCheckForTrash;
     private PhotoPickerProvider mPhotoPickerProvider;
 
@@ -153,22 +154,21 @@ public class IsolatedContext extends ContextWrapper {
             }
 
             @Override
+            protected BackupExecutor createBackupExecutor(Context context,
+                    DatabaseHelper databaseHelper) {
+                return new TestBackupExecutor(getContext(), databaseHelper);
+            }
+
+            @Override
             protected void storageNativeBootPropertyChangeListener() {
                 // Ignore this as test app cannot read device config
             }
 
-            @Override
-            public boolean isCallingPackageTargetSdkVersionGreaterThanB() {
-                if (mByPassTargetSdkCheckForTrash) {
-                    return true;
-                }
-                return super.isCallingPackageTargetSdkVersionGreaterThanB();
-            }
 
             @Override
-            public void verifyCallerHasManageExternalStoragePermission() {
+            public void verifyCallerHasManageExternalStorageAndAccess(@Nullable String path) {
                 if (!mByPassManageExternalStorageCheckForTrash) {
-                    super.verifyCallerHasManageExternalStoragePermission();
+                    super.verifyCallerHasManageExternalStorageAndAccess(path);
                 }
             }
 
@@ -190,9 +190,6 @@ public class IsolatedContext extends ContextWrapper {
         };
     }
 
-    public void setByPassTargetSdkCheckForTrash(boolean shouldByPass) {
-        mByPassTargetSdkCheckForTrash = shouldByPass;
-    }
 
     public void setByPassManageExternalStorageCheckForTrash(boolean shouldByPass) {
         mByPassManageExternalStorageCheckForTrash = shouldByPass;

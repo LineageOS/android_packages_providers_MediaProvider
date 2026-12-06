@@ -17,6 +17,7 @@
 package com.android.providers.media;
 
 import android.content.Context;
+import android.os.UserManager;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -24,10 +25,7 @@ import androidx.annotation.Nullable;
 import androidx.work.Configuration;
 import androidx.work.WorkManager;
 
-import com.android.providers.media.flags.Flags;
-
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -38,7 +36,6 @@ public class WorkManagerInitializer {
     // {@link PickerSyncManager} to ensure that any request type is not blocked on other request
     // types. It is advisable to use unique work requests because in case the number of queued
     // requests grows, they should not block other work requests.
-    private static final int WORK_MANAGER_THREAD_POOL_SIZE = 15;
 
     private static final int POOL_SIZE = 30;
     private static final int QUEUE_SIZE = 50;
@@ -49,15 +46,25 @@ public class WorkManagerInitializer {
     /**
      * Initialize the {@link WorkManager} if it is not initialized already.
      *
-     * @return a {@link WorkManager} object that can be used to run work requests.
+     * @return a {@link WorkManager} object that can be used to run work requests, or {@code null}
+     * if the user is locked.
      */
-    @NonNull
-    public static WorkManager getWorkManager(Context mContext) {
-        if (!WorkManager.isInitialized()) {
-            Log.i(TAG, "Work manager not initialised. Attempting to initialise.");
-            WorkManager.initialize(mContext, getWorkManagerConfiguration());
+    @Nullable
+    public static WorkManager getWorkManager(Context context) {
+        Context appContext = context.getApplicationContext();
+        UserManager userManager = appContext.getSystemService(UserManager.class);
+        if (userManager == null || !userManager.isUserUnlocked()) {
+            Log.e(TAG, "User is locked. Cannot retrieve WorkManager.");
+            return null;
         }
-        return WorkManager.getInstance(mContext);
+
+        synchronized (WorkManagerInitializer.class) {
+            if (!WorkManager.isInitialized()) {
+                Log.i(TAG, "Work manager not initialised. Attempting to initialise.");
+                WorkManager.initialize(appContext, getWorkManagerConfiguration());
+            }
+        }
+        return WorkManager.getInstance(appContext);
     }
 
     @NonNull
@@ -73,13 +80,8 @@ public class WorkManagerInitializer {
         if (sWorkManagerExecutor == null) {
             synchronized (WorkManagerInitializer.class) {
                 if (sWorkManagerExecutor == null) {
-                    if (Flags.enableCustomWorkManagerThreadPool()) {
-                        Log.i(TAG, "Using custom thread executor for WorkManager.");
-                        sWorkManagerExecutor = getCustomThreadPoolExecutor();
-                    } else {
-                        sWorkManagerExecutor = Executors
-                                .newFixedThreadPool(WORK_MANAGER_THREAD_POOL_SIZE);
-                    }
+                    Log.i(TAG, "Using custom thread executor for WorkManager.");
+                    sWorkManagerExecutor = getCustomThreadPoolExecutor();
                 }
             }
         }

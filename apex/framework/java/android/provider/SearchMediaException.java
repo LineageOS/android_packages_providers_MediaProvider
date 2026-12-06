@@ -17,6 +17,7 @@
 package android.provider;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.SystemApi;
@@ -28,7 +29,6 @@ import java.lang.annotation.RetentionPolicy;
 
 /**
  * Represents a failure that occurred during a media search.
- * @hide
  */
 @FlaggedApi(com.android.providers.media.flags.Flags.FLAG_ENABLE_MEDIA_SEARCH)
 @SystemApi
@@ -56,9 +56,8 @@ public final class SearchMediaException extends Throwable implements Parcelable 
 
     /**
      * Defines the possible error codes.
-     *
-     * @hide
-     **/
+     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef({
             ERROR_UNKNOWN,

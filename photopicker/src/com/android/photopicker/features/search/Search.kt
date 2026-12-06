@@ -213,7 +213,7 @@ private val MEASUREMENT_SUGGESTION_BANNER_PADDING =
 fun Search(
     modifier: Modifier = Modifier,
     params: LocationParams,
-    viewModel: SearchViewModel = obtainViewModel(isActivityScoped = true),
+    viewModel: SearchViewModel = obtainViewModel(isSessionScoped = true),
 ) {
     val userSearchStateInfo by viewModel.userSearchStateInfo.collectAsStateWithLifecycle()
     when {
@@ -233,6 +233,7 @@ fun Search(
  * @param viewModel The `SearchViewModel` providing the search logic and state.
  * @param modifier The modifier to be applied to the composable.
  */
+@Suppress("DEPRECATION")
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun SearchBarEnabled(params: LocationParams, viewModel: SearchViewModel, modifier: Modifier) {
@@ -352,6 +353,7 @@ fun SearchBarEnabled(params: LocationParams, viewModel: SearchViewModel, modifie
  *
  * @param modifier The modifier to be applied to the composable.
  */
+@Suppress("DEPRECATION")
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun SearchBarWithTooltip(modifier: Modifier) {
@@ -489,6 +491,7 @@ fun SearchInputContent(
  * @param modifier A Modifier that can be applied to the SearchInput composable to customize its
  *   appearance and behavior.
  */
+@Suppress("DEPRECATION")
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun SearchInput(
@@ -510,7 +513,7 @@ private fun SearchInput(
                     if (focused) {
                         MaterialTheme.colorScheme.surfaceContainer
                     } else {
-                        MaterialTheme.colorScheme.surface
+                        MaterialTheme.colorScheme.surfaceContainerLowest
                     },
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
             ),
@@ -857,8 +860,16 @@ fun EmptySearchResult(
             )
         }
 
+    val configuration = LocalPhotopickerConfiguration.current
     EmptyState(
-        modifier = modifier.fillMaxWidth().padding(top = emptyStatePadding),
+        modifier =
+            when (configuration.runtimeEnv) {
+                PhotopickerRuntimeEnv.DESKTOP -> modifier.fillMaxSize()
+                PhotopickerRuntimeEnv.EMBEDDED,
+                PhotopickerRuntimeEnv.ACTIVITY -> {
+                    modifier.fillMaxWidth().padding(top = emptyStatePadding)
+                }
+            },
         icon = Icons.Outlined.HideImage,
         title = stringResource(R.string.photopicker_search_result_empty_state_title),
         body = bodyText,
@@ -887,7 +898,7 @@ private fun Suggestions(
     cloudProviderName: String?,
     onSuggestionClick: (SearchSuggestion) -> Unit,
     onDeleteSuggestion: (SearchSuggestion) -> Unit,
-    viewModel: SearchViewModel = obtainViewModel(isActivityScoped = true),
+    viewModel: SearchViewModel = obtainViewModel(isSessionScoped = true),
 ) {
     val isEmbedded =
         LocalPhotopickerConfiguration.current.runtimeEnv == PhotopickerRuntimeEnv.EMBEDDED
@@ -1035,13 +1046,9 @@ private fun SuggestionCard(
     isZeroSearchState: Boolean = false,
     onDeleteSuggestion: (SearchSuggestion) -> Unit,
 ) {
-    val config = LocalPhotopickerConfiguration.current
     val cardShape =
         getCardShape(index, size, suggestion.type, faceTypeCount, otherTypeCount, isZeroSearchState)
-    if (
-        config.flags.PICKER_DELETE_HISTORY_SUGGESTION &&
-            suggestion.type == SearchSuggestionType.HISTORY
-    ) {
+    if (suggestion.type == SearchSuggestionType.HISTORY) {
         DeletableSuggestionCard(
             suggestion = suggestion,
             shape = cardShape,
@@ -1070,11 +1077,6 @@ fun DeletableSuggestionCard(
     onSuggestionClick: (SearchSuggestion) -> Unit,
     onDeleteSuggestion: (SearchSuggestion) -> Unit,
 ) {
-
-    val config = LocalPhotopickerConfiguration.current
-    if (!config.flags.PICKER_DELETE_HISTORY_SUGGESTION) {
-        return
-    }
     val tooltipState = rememberTooltipState(isPersistent = true)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current

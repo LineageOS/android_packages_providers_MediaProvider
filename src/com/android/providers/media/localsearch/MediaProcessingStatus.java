@@ -61,12 +61,29 @@ public class MediaProcessingStatus {
     public static final String MEDIA_LABEL_STATUS = "is_media_label_processed";
     public static final String LOCATION_LABEL_STATUS = "is_location_label_processed";
     public static final String METADATA_LABEL_STATUS = "is_metadata_label_processed";
+    public static final String MEDIA_EMBEDDING_STATUS = "is_media_embedding_processed";
 
     /**
      * The maximum number of times processing will be attempted.
      */
     public static final int RETRY_LIMIT = 3;
 
+    public static final int STATUS_UNPROCESSED = 0;
+
+    /**
+     * The status value indicates that the media file failed processing with a permanent error.
+     * <p> If a media file has status value STATUS_NON_RETRYABLE, it should not be tried again for
+     * that processing type.
+     */
+    public static final int STATUS_NON_RETRYABLE = 997;
+
+    /**
+     * The status value indicates that the media file is unsafe for search and should not be
+     * indexed.
+     * <p> If a media file has status value STATUS_UNSAFE_MEDIA, it should not be queried for
+     * any further processing
+     */
+    public static final int STATUS_UNSAFE_MEDIA = 998;
 
     /**
      * The status value indicating that processing is finished. This indicates either a successful
@@ -106,16 +123,19 @@ public class MediaProcessingStatus {
      * remain at their default (unprocessed) state.
      */
     public static void insertMetadataProcessedRowInStatusTable(SQLiteDatabase db, long mediaId,
-            long mediaType,
-            long genModified) {
+            long mediaType, long genModified) {
         final ContentValues values = new ContentValues();
         values.put(FILE_ID_COLUMN, mediaId);
         values.put(MEDIA_TYPE, mediaType);
         values.put(GEN_MODIFIED, genModified);
         values.put(METADATA_LABEL_STATUS, STATUS_COMPLETED);
 
-        db.insertWithOnConflict(MEDIA_PROCESSING_STATUS_TABLE, /* nullColumnHack */ null, values,
-                SQLiteDatabase.CONFLICT_REPLACE);
+        long rowId = db.insert(MEDIA_PROCESSING_STATUS_TABLE, /* nullColumnHack */ null, values);
+
+        if (rowId == -1) {
+            db.update(MEDIA_PROCESSING_STATUS_TABLE, values,
+                    FILE_ID_COLUMN + "=?", new String[]{String.valueOf(mediaId)});
+        }
     }
 
     /**
@@ -148,7 +168,15 @@ public class MediaProcessingStatus {
         return updateRowInStatusTable(db, mediaId, MEDIA_LABEL_STATUS, isSuccess);
     }
 
-    private static boolean updateRowInStatusTable(SQLiteDatabase db, long mediaId,
+    /**
+     * Updates the processing status for media embeddings for a specific media item.
+     */
+    public static boolean updateMediaEmbeddingStatus(SQLiteDatabase db, long mediaId,
+            boolean isSuccess) {
+        return updateRowInStatusTable(db, mediaId, MEDIA_EMBEDDING_STATUS, isSuccess);
+    }
+
+    static boolean updateRowInStatusTable(SQLiteDatabase db, long mediaId,
             String statusColumn, boolean isSuccess) {
         int status = isSuccess ? STATUS_COMPLETED : incrementRetryCount(db, mediaId,
                 statusColumn);
@@ -163,6 +191,63 @@ public class MediaProcessingStatus {
                 selectionArgs);
 
         return (rowsUpdated == 1);
+    }
+
+    /**
+     * Updates all processing statuses for a media file to {@code STATUS_UNSAFE_MEDIA}.
+     * The status value indicates that the media file is unsafe for search and should not be
+     * indexed.
+     * <p> If a media file has status value STATUS_UNSAFE_MEDIA, it should not be queried for
+     * any further processing
+     */
+    public static void updateMediaStatusUnsafe(SQLiteDatabase db, List<Long> mediaIds) {
+        if (mediaIds == null || mediaIds.isEmpty()) {
+            return;
+        }
+
+        String listOfIds = TextUtils.join(",", Collections.nCopies(mediaIds.size(), "?"));
+        final String selection = FILE_ID_COLUMN + " IN (" + listOfIds + ")";
+
+        final String[] selectionArgs = mediaIds.stream().map(String::valueOf).toArray(
+                String[]::new);
+
+        final ContentValues values = new ContentValues();
+        values.put(METADATA_LABEL_STATUS, STATUS_UNSAFE_MEDIA);
+        values.put(LOCATION_LABEL_STATUS, STATUS_UNSAFE_MEDIA);
+        values.put(MEDIA_LABEL_STATUS, STATUS_UNSAFE_MEDIA);
+        values.put(MEDIA_EMBEDDING_STATUS, STATUS_UNSAFE_MEDIA);
+
+        db.update(MEDIA_PROCESSING_STATUS_TABLE, values, selection, selectionArgs);
+    }
+
+    /**
+     * Updates all processing statuses for a media file to {@code STATUS_NON_RETRYABLE}.
+     * The status value indicates that the media file failed processing with a permanent error.
+     *
+     * <p> If a media file has status value STATUS_NON_RETRYABLE, it should not be tried again for
+     * that processing type.
+     */
+    public static void updateLabelStatusNonRetryable(SQLiteDatabase db, List<Long> mediaIds,
+            String statusColumn) {
+        if (mediaIds == null || mediaIds.isEmpty()) {
+            return;
+        }
+
+        String listOfIds = TextUtils.join(",", Collections.nCopies(mediaIds.size(), "?"));
+        final String selection = FILE_ID_COLUMN + " IN (" + listOfIds + ")";
+
+        final String[] selectionArgs = mediaIds.stream().map(String::valueOf).toArray(
+                String[]::new);
+
+        final ContentValues values = new ContentValues();
+
+        if (MEDIA_LABEL_STATUS.equals(statusColumn)) {
+            values.put(MEDIA_EMBEDDING_STATUS, STATUS_NON_RETRYABLE);
+        }
+
+        values.put(statusColumn, STATUS_NON_RETRYABLE);
+
+        db.update(MEDIA_PROCESSING_STATUS_TABLE, values, selection, selectionArgs);
     }
 
     /**

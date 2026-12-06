@@ -24,12 +24,17 @@ import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
 import android.media.ExifInterface;
+import android.platform.test.annotations.RequiresFlagsEnabled;
+import android.platform.test.flag.junit.CheckFlagsRule;
+import android.platform.test.flag.junit.DeviceFlagsValueProvider;
 import android.util.Xml;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.providers.media.R;
+import com.android.providers.media.flags.Flags;
 
+import org.junit.Rule;
 import org.junit.Test;
 import org.xmlpull.v1.XmlPullParser;
 
@@ -40,6 +45,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 public class XmpDataParserTest {
+    @Rule
+    public final CheckFlagsRule mCheckFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule();
+
     @Test
     public void testContainer_Empty() throws Exception {
         final Context context = InstrumentationRegistry.getInstrumentation().getContext();
@@ -65,6 +73,19 @@ public class XmpDataParserTest {
             assertThat(xmp.getInstanceId()).isEqualTo(
                     "xmp.iid:041dfd42-0b46-4302-918a-836fba5016ed");
             assertThat(xmp.getOriginalDocumentId()).isEqualTo("3F9DD7A46B26513A7C35272F0D623A06");
+        }
+    }
+
+    @Test
+    public void testContainer_GainmapVersion() throws Exception {
+        final Context context = InstrumentationRegistry.getInstrumentation().getContext();
+        try (InputStream in = context.getResources().openRawResource(R.raw.jpg_gainmap_xmp)) {
+            final ExifInterface exifInterface = new ExifInterface(in);
+            final XmpInterface xmp = XmpDataParser.createXmpInterface(exifInterface);
+
+            String version = xmp.getAttribute("http://ns.adobe.com/hdr-gain-map/1.0/",
+                    "Version");
+            assertThat(Float.parseFloat(version)).isEqualTo(1.0f);
         }
     }
 
@@ -251,5 +272,47 @@ public class XmpDataParserTest {
 
         assertThat(stream.toString()).isNotNull();
         stream.close();
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_MULTI_BOX_XMP_REDACTION)
+    public void testContainer_IsoRedactionRanges_In_MultiXmp() throws Exception {
+        final File file = FileCreationUtils.createMultiXmpTestFile();
+        final IsoInterface mp4 = IsoInterface.fromFile(file);
+
+        // Verify that the parser finds and returns the redaction ranges for Box B's GPS
+        final long[] actualRanges = XmpDataParser.getRedactionRanges(mp4).toArray();
+
+        // Ensure we found redaction ranges
+        assertThat(actualRanges).isNotEmpty();
+
+        // Verify all detected ranges reside within Box B's boundaries
+        // Box B starts after ftyp (8 bytes) + Box A (24 + CLEAN_XML.length())
+        long boxBStart = 8L + 24
+                + FileCreationUtils.XMP_CLEAN_PAYLOAD.getBytes(StandardCharsets.UTF_8).length;
+        for (long offset : actualRanges) {
+            assertThat(offset).isGreaterThan(boxBStart);
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_MULTI_BOX_XMP_REDACTION)
+    public void testContainer_IsoRedactionRanges_In_MixedXmp() throws Exception {
+        final File file = FileCreationUtils.createMixedXmpTestFile();
+        final IsoInterface mp4 = IsoInterface.fromFile(file);
+
+        // Verify that the parser finds and returns the redaction ranges for Box B's GPS
+        final long[] actualRanges = XmpDataParser.getRedactionRanges(mp4).toArray();
+
+        // Ensure we found redaction ranges
+        assertThat(actualRanges).isNotEmpty();
+
+        // Verify all detected ranges reside within Box B's boundaries
+        // Box B (standard XMP) starts after ftyp (8 bytes) + Box A (24 + CLEAN_XML.length())
+        long boxBStart = 8L + 24
+                + FileCreationUtils.XMP_CLEAN_PAYLOAD.getBytes(StandardCharsets.UTF_8).length;
+        for (long offset : actualRanges) {
+            assertThat(offset).isGreaterThan(boxBStart);
+        }
     }
 }

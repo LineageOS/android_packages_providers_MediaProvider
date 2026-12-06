@@ -24,6 +24,7 @@ import static android.provider.SearchMediaService.EXTRA_SORT_BY_TIME;
 
 import static com.android.providers.media.localsearch.SearchMediaExecutorHelper.BUFFER_SIZE;
 import static com.android.providers.media.localsearch.SearchMediaExecutorHelper.DEFAULT_PAGE_SIZE;
+import static com.android.providers.media.localsearch.SearchMediaExecutorHelper.MAX_FILE_ID;
 import static com.android.providers.media.localsearch.SearchMediaExecutorHelper.MAX_SCORE;
 import static com.android.providers.media.localsearch.SearchMediaExecutorHelper.SEPARATOR;
 
@@ -35,6 +36,7 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.OutcomeReceiver;
+import android.os.SystemClock;
 import android.os.Trace;
 import android.provider.SearchMediaException;
 import android.provider.SearchMediaResult;
@@ -42,62 +44,73 @@ import android.provider.SearchMediaResultPage;
 import android.util.Log;
 
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.appsearch.app.EmbeddingVector;
 import androidx.appsearch.app.GenericDocument;
 import androidx.appsearch.app.SearchResult;
 import androidx.appsearch.app.SearchResults;
 import androidx.appsearch.app.SearchSpec;
 
+import com.android.modules.utils.build.SdkLevel;
 import com.android.providers.media.appsearch.AppSearchDbManager;
 import com.android.providers.media.appsearch.MediaItem;
-
-import com.google.common.annotations.VisibleForTesting;
+import com.android.providers.media.flags.Flags;
+import com.android.providers.media.util.ForegroundThread;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class SearchMediaExecutor {
     private static final String TAG = SearchMediaExecutor.class.getSimpleName();
-
     public static final int MAX_ALLOWED_SEARCH_TEXT_LENGTH = 100;
-    private final Handler mHandler = SearchMediaServiceBackgroundThread.getHandler();
+
     private final Map<String, CancellationSignal> mCancellationSignalMap =
             new ConcurrentHashMap<>();
+    private final Context mContext;
+    private final Handler mHandler;
+    private final AppSearchDbManager mAppSearchDbManager;
+    private Optional<RestrictedQueryChecker> mRestrictedQueryChecker = Optional.empty();
+    private Optional<ODIMWrapper> mODIMWrapper = Optional.empty();
 
-    private AppSearchDbManager mAppSearchDbManager;
-    private Optional<RestrictedQueryChecker> mRestrictedQueryChecker;
-
-    public SearchMediaExecutor(Context context) {
+    public SearchMediaExecutor(Context context) throws Exception {
         final long start = System.currentTimeMillis();
         try {
-            mRestrictedQueryChecker = Optional.of(new RestrictedQueryChecker(context));
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to initialize RestrictedQueryChecker", e);
-            mRestrictedQueryChecker = Optional.empty();
-        }
-        try {
             mAppSearchDbManager = new AppSearchDbManager(context);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to initialize AppSearchDbManager", e);
+            mContext = context;
+            mHandler = SearchMediaServiceBackgroundThread.getHandler();
+            if (Flags.enableMediaLabelProcessing() && SdkLevel.isAtLeastC()) {
+                mODIMWrapper = Optional.of(
+                        new ODIMWrapper(mContext, ForegroundThread.getExecutor()));
+            }
+        } finally {
+            Log.d(TAG, "SearchMediaExecutor took " + (System.currentTimeMillis() - start)
+                    + "ms to initialise");
         }
-        Log.d(TAG, "SearchMediaExecutor took " + (System.currentTimeMillis() - start)
-                + "ms to initialise");
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     void searchMedia(@NonNull String searchText, @NonNull String searchId,
             @NonNull Bundle searchParams,
             @NonNull OutcomeReceiver<SearchMediaResultPage, SearchMediaException> receiver) {
-        Trace.beginAsyncSection("SearchMediaExecutor.onSearchMedia", searchId.hashCode());
+        int uniqueCookie = searchId.hashCode();
+        Trace.beginAsyncSection("SearchMediaExecutor.onSearchMedia", uniqueCookie);
 
-        if (mAppSearchDbManager == null) {
-            receiver.onError(new SearchMediaException(searchId, "AppSearchDbManager is not "
-                    + "initialized, cannot perform search. Please try again later.",
-                    SearchMediaException.ERROR_UNKNOWN, /* retryable */ true));
-            Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", searchId.hashCode());
+        if (searchText == null) {
+            receiver.onError(new SearchMediaException(searchId, "Search text is null.",
+                    SearchMediaException.ERROR_INVALID_ARGUMENTS, /* retryable */ false));
+            Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", uniqueCookie);
+            return;
+        }
+
+        if (searchText.length() > MAX_ALLOWED_SEARCH_TEXT_LENGTH) {
+            receiver.onError(new SearchMediaException(searchId, "Please limit search text to "
+                    + MAX_ALLOWED_SEARCH_TEXT_LENGTH + " characters or less.",
+                    SearchMediaException.ERROR_INVALID_ARGUMENTS, /* retryable */ false));
+            Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", uniqueCookie);
             return;
         }
 
@@ -111,37 +124,32 @@ public class SearchMediaExecutor {
             final long start = System.currentTimeMillis();
             if (isCancelled(uniqueSearchId)) {
                 Log.i(TAG, "Search was cancelled for searchId: " + searchId);
-                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", searchId.hashCode());
+                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", uniqueCookie);
                 return;
             }
 
-            if (searchText.length() > MAX_ALLOWED_SEARCH_TEXT_LENGTH) {
-                receiver.onError(new SearchMediaException(searchId, "Please limit search text to "
-                        + MAX_ALLOWED_SEARCH_TEXT_LENGTH + " characters or less.",
-                        SearchMediaException.ERROR_INVALID_ARGUMENTS, /* retryable */ false));
-                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", searchId.hashCode());
-                return;
-            }
-
+            ensureRestrictedQueryCheckerInitialised();
             if (mRestrictedQueryChecker.isEmpty()) {
                 Log.d(TAG, "Query checker failed to load, returning empty results");
                 receiver.onResult(new SearchMediaResultPage(searchId,
                         /* searchResults */ new ArrayList<>(), /* extras */ Bundle.EMPTY));
-                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", searchId.hashCode());
+                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", uniqueCookie);
                 return;
             }
 
-            if (mRestrictedQueryChecker.get().isQueryRestricted(searchText)) {
+            String searchTextLowerCase = searchText.toLowerCase(Locale.ROOT);
+            if (mRestrictedQueryChecker.get().isQueryRestricted(searchTextLowerCase)) {
                 Log.d(TAG, "Query is restricted, returning empty results");
                 receiver.onResult(new SearchMediaResultPage(searchId,
                         /* searchResults */ new ArrayList<>(), /* extras */ Bundle.EMPTY));
-                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", searchId.hashCode());
+                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", uniqueCookie);
                 return;
             }
 
             List<SearchMediaResult> searchMediaResults;
             try {
-                searchMediaResults = performSearch(searchText, searchParams);
+                searchMediaResults = performSearch(searchTextLowerCase, searchParams,
+                        mCancellationSignalMap.get(uniqueSearchId));
             } catch (Exception e) {
                 Log.e(TAG, "Failed to perform search", e);
                 try {
@@ -156,7 +164,7 @@ public class SearchMediaExecutor {
                 } finally {
                     mCancellationSignalMap.remove(uniqueSearchId);
                 }
-                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", searchId.hashCode());
+                Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", uniqueCookie);
                 return;
             }
 
@@ -179,7 +187,7 @@ public class SearchMediaExecutor {
                 mCancellationSignalMap.remove(uniqueSearchId);
             }
             Log.d(TAG, "searchMedia took " + (System.currentTimeMillis() - start) + "ms");
-            Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", searchId.hashCode());
+            Trace.endAsyncSection("SearchMediaExecutor.onSearchMedia", uniqueCookie);
         });
     }
 
@@ -204,36 +212,71 @@ public class SearchMediaExecutor {
 
     void disconnect() {
         final long start = System.currentTimeMillis();
-        if (mAppSearchDbManager != null) {
-            mAppSearchDbManager.disconnect();
-        }
+        mAppSearchDbManager.disconnect();
         mCancellationSignalMap.clear();
         Log.d(TAG, "disconnect() took " + (System.currentTimeMillis() - start) + "ms");
     }
+
+
+    private void ensureRestrictedQueryCheckerInitialised() {
+        if (mRestrictedQueryChecker.isEmpty()) {
+            try {
+                mRestrictedQueryChecker = Optional.of(new RestrictedQueryChecker(mContext));
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to initialize RestrictedQueryChecker", e);
+            }
+        }
+    }
+
 
     private String getUniqueSearchIdPerUid(String searchId) {
         return searchId + SEPARATOR + Binder.getCallingUid();
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private List<SearchMediaResult> performSearch(String searchText, Bundle searchParams) throws
-            Exception {
-        Optional<EmbeddingVector> embedding = getEmbeddingForSearchText(searchText);
+    private List<SearchMediaResult> performSearch(String searchText, Bundle searchParams,
+            CancellationSignal signal) throws Exception {
+        Optional<EmbeddingVector> embedding = getEmbeddingForSearchText(searchText, signal);
+
+        try {
+            if (embedding.isPresent()
+                    && !ProcessingUtils.isEmbeddingSafeForSearch(
+                            mAppSearchDbManager, List.of(embedding.get()))) {
+                Log.d(TAG, "Search query embedding resembles a safety anchor and is not safe, "
+                        + "returning empty results.");
+                return new ArrayList<>();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to check if search query embedding is safe.", e);
+            embedding = Optional.empty();
+        }
+
         String queryString = SearchMediaExecutorHelper.createAppSearchQueryString(searchText,
                 searchParams, embedding);
         SearchSpec searchSpec = SearchMediaExecutorHelper.createAppSearchSpec(searchParams,
                 embedding);
 
-        List<SearchResult> results;
+        List<SearchResult> results = getSearchResults(searchParams, queryString, searchSpec);
+
+        return convertToSearchMediaResults(results);
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private List<SearchResult> getSearchResults(Bundle searchParams, String queryString,
+            SearchSpec searchSpec) throws Exception {
+        final long startTimeMillis = SystemClock.elapsedRealtime();
+        Trace.beginSection("SearchMediaExecutor.getSearchResults");
         try (SearchResults searchResults =
                      mAppSearchDbManager.searchDocuments(queryString, searchSpec)) {
-            results = retrieveSearchResults(searchResults, searchParams);
+            return retrieveSearchResults(searchResults, searchParams);
         } catch (Exception ex) {
             Log.e(TAG, "Failed to get search results from Appsearch DB", ex);
             throw ex;
+        } finally {
+            Trace.endSection();
+            Log.d(TAG, "getSearchResults() took " + (SystemClock.elapsedRealtime()
+                    - startTimeMillis) + " ms");
         }
-
-        return convertToSearchMediaResults(results);
     }
 
     private static List<SearchResult> retrieveSearchResults(SearchResults searchResults,
@@ -250,26 +293,27 @@ public class SearchMediaExecutor {
         } else {
             String pageToken = searchParams.getString(EXTRA_NEXT_PAGE_TOKEN);
             double maxScore = MAX_SCORE;
+            long maxFileId = MAX_FILE_ID;
+
             if (pageToken != null) {
                 try {
-                    maxScore = Double.parseDouble(pageToken);
-                } catch (NumberFormatException e) {
+                    String[] parts = pageToken.split(SEPARATOR);
+                    maxScore = Double.parseDouble(parts[0]);
+                    maxFileId = Long.parseLong(parts[1]);
+                } catch (Exception e) {
                     throw new IllegalArgumentException("Invalid page token: " + pageToken, e);
                 }
             }
             long requestedPageSize = searchParams.getLong(EXTRA_SEARCH_RESULTS_PAGE_SIZE,
                     DEFAULT_PAGE_SIZE) + BUFFER_SIZE;
 
-            // There can be a edge case where score of multiple search results is same and
-            // these search results are split into multiple pages. In this case, the next page may
-            // have duplicate search results. We are not handling this edge case as the score of
-            // search result being same is rare and handling this edge case scenario would require
-            // additional sorting on search results which will make the search query relatively
-            // slower.
             List<SearchResult> page = searchResults.getNextPageAsync().get();
             while (page != null && !page.isEmpty() && results.size() < requestedPageSize) {
                 for (SearchResult result : page) {
-                    if (result.getRankingSignal() <= maxScore) {
+                    double score = result.getRankingSignal();
+                    if ((score < maxScore) || (score == maxScore
+                            && result.getGenericDocument().getPropertyLong(
+                                    MediaItem.PROPERTY_FILE_ID) <= maxFileId)) {
                         results.add(result);
                     }
                 }
@@ -311,28 +355,39 @@ public class SearchMediaExecutor {
                     EXTRA_SORT_BY_RELEVANCE);
             String token;
             if (sortOrder.equalsIgnoreCase(EXTRA_SORT_BY_TIME)) {
-                token = String.valueOf(extraResult.getDateTaken());
+                token = extraResult.getDateTaken() + SEPARATOR + extraResult.getId();
             } else {
-                token = String.valueOf(extraResult.getScore());
+                token = extraResult.getScore() + SEPARATOR + extraResult.getId();
             }
             extras.putString(EXTRA_NEXT_PAGE_TOKEN, token);
         }
     }
 
     private boolean isCancelled(String searchId) {
-        if (mCancellationSignalMap.containsKey(searchId)) {
-            return mCancellationSignalMap.get(searchId).isCanceled();
-        }
-
-        return true;
+        CancellationSignal signal = mCancellationSignalMap.get(searchId);
+        return signal == null || signal.isCanceled();
     }
 
     @VisibleForTesting
-    protected Optional<EmbeddingVector> getEmbeddingForSearchText(String searchText) {
+    protected Optional<EmbeddingVector> getEmbeddingForSearchText(String searchText,
+            CancellationSignal signal) {
+        if (mODIMWrapper.isEmpty() || !SdkLevel.isAtLeastC()) {
+            return Optional.empty();
+        }
+
         try {
             Trace.beginSection("SearchMediaExecutor.getEmbeddingForSearchText");
-            // TODO: this EmbeddingVector should be retrieved from {@link MediaProcessingService},
-            //  support for which will be added in future.
+
+            List<EmbeddingVector> embeddings = mODIMWrapper.get().generateEmbeddingForSearchText(
+                    searchText, signal, /* isProcessingJob */ false);
+
+            if (embeddings.isEmpty()) {
+                return Optional.empty();
+            }
+
+            return Optional.of(embeddings.get(0));
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to generate embeddings for search text", e);
             return Optional.empty();
         } finally {
             Trace.endSection();

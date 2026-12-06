@@ -17,6 +17,7 @@
 package android.provider.mediaprocessingservice;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -65,8 +66,6 @@ import java.util.Map;
  * The overlayable subset which has this resource is {@code MediaProviderConfig}
  *
  * If no OEM implementation is defined, the default MediaProcessingService implementation is used.
- *
- * @hide
  */
 @SystemApi
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -98,9 +97,8 @@ public abstract class MediaProcessingService extends Service {
 
     /**
      * Processing Types which can be requested for each Media type
-     *
-     * @hide
-     **/
+     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {ProcessingType.DEFAULT_LOCATION_PROCESSING,
             ProcessingType.DEFAULT_METADATA_PROCESSING,

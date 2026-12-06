@@ -18,6 +18,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <utils/page_object_hider.h>
 
 #include <algorithm>
 #include <limits>
@@ -89,7 +90,7 @@ Rectangle_i Page::Dimensions() const {
 
 void Page::Render(FPDF_BITMAP bitmap, FS_MATRIX transform, int clip_left, int clip_top,
                   int clip_right, int clip_bottom, int render_mode, int show_annot_types,
-                  bool render_form_fields) {
+                  bool render_form_fields, int hidePageObjectTypes) {
     std::unordered_set<int> types;
     for (auto renderFlag_annot : renderFlagsAnnotsMap) {
         if ((renderFlag_annot.first & show_annot_types) != 0) {
@@ -98,8 +99,15 @@ void Page::Render(FPDF_BITMAP bitmap, FS_MATRIX transform, int clip_left, int cl
             }
         }
     }
+    std::unordered_set<int> page_obj_types_to_hide;
+    for (auto renderFlag_pageObj : renderFlagsPageObjectsMap) {
+        if ((renderFlag_pageObj.first & hidePageObjectTypes) != 0) {
+            page_obj_types_to_hide.insert(renderFlag_pageObj.second);
+        }
+    }
     if (render_form_fields) types.insert(FPDF_ANNOT_WIDGET);
     pdfClient_utils::AnnotHider annot_hider(page_.get(), types);
+    pdfClient_utils::PageObjectHider page_object_hider(page_.get(), page_obj_types_to_hide);
     int renderFlags = FPDF_REVERSE_BYTE_ORDER;
     if (render_mode == RENDER_MODE_FOR_DISPLAY) {
         renderFlags |= FPDF_LCD_TEXT | FPDF_ANNOT;
@@ -116,9 +124,12 @@ void Page::Render(FPDF_BITMAP bitmap, FS_MATRIX transform, int clip_left, int cl
 }
 
 Point_i Page::ApplyPageTransform(const Point_d& input) const {
+    return ApplyPageTransform(page_.get(), Width(), Height(), input);
+}
+
+Point_i Page::ApplyPageTransform(FPDF_PAGE page, int width, int height, const Point_d& input) const {
     Point_i output;
-    FPDF_PageToDevice(page_.get(), 0, 0, Width(), Height(), 0, input.x, input.y, &output.x,
-                      &output.y);
+    FPDF_PageToDevice(page, 0, 0, width, height, 0, input.x, input.y, &output.x, &output.y);
     return output;
 }
 
@@ -309,7 +320,7 @@ vector<GotoLink> Page::GetGotoLinks() const {
         Rectangle_i rect = GetRect(link);
         goto_link_rects.push_back(rect);
 
-        GotoLinkDest* goto_link_dest = new GotoLinkDest();
+        GotoLinkDest goto_link_dest;
 
         // Get and parse the destination
         FPDF_DEST fpdf_dest = FPDFLink_GetDest(document_, link);
@@ -318,7 +329,7 @@ vector<GotoLink> Page::GetGotoLinks() const {
             LOGE("Goto Link has invalid destination page index");
             continue;
         }
-        goto_link_dest->set_page_number(dest_page_index);
+        goto_link_dest.set_page_number(dest_page_index);
 
         FPDF_BOOL has_x_coord;
         FPDF_BOOL has_y_coord;
@@ -332,28 +343,38 @@ vector<GotoLink> Page::GetGotoLinks() const {
         if (!success) {
             continue;
         }
+
+        ScopedFPDFPage dest_page(FPDF_LoadPage(document_, dest_page_index));
+        if (!dest_page) {
+            LOGE("Goto Link has invalid destination page");
+            continue;
+        }
+
+        int dest_width = FPDF_GetPageWidth(dest_page.get());
+        int dest_height = FPDF_GetPageHeight(dest_page.get());
+
         if (has_x_coord) {
             auto point = DoublePoint(x, 0);
-            auto tPoint = ApplyPageTransform(point);
-            goto_link_dest->set_x(tPoint.x);
+            auto tPoint = ApplyPageTransform(dest_page.get(), dest_width, dest_height, point);
+            goto_link_dest.set_x(tPoint.x);
         }
         if (has_y_coord) {
             auto point = DoublePoint(0, y);
-            auto tPoint = ApplyPageTransform(point);
-            goto_link_dest->set_y(tPoint.y);
+            auto tPoint = ApplyPageTransform(dest_page.get(), dest_width, dest_height, point);
+            goto_link_dest.set_y(tPoint.y);
         }
         if (has_zoom) {
-            goto_link_dest->set_zoom(zoom);
+            goto_link_dest.set_zoom(zoom);
         }
 
-        GotoLink goto_link = GotoLink{goto_link_rects, *goto_link_dest};
+        GotoLink goto_link = GotoLink{goto_link_rects, goto_link_dest};
 
         // Ensure that links are within page bounds
-        if (goto_link_dest->x >= 0 && goto_link_dest->y >= 0) {
+        if (goto_link_dest.x >= 0 && goto_link_dest.y >= 0) {
             links.push_back(goto_link);
         } else {
-            LOGE("Goto Link out of bound (x=%f, y=%f). Page width=%d, height =%d",
-                 goto_link_dest->x, goto_link_dest->y, Width(), Height());
+            LOGE("Goto Link out of bound (x=%f, y=%f). Page width=%d, height =%d", goto_link_dest.x,
+                 goto_link_dest.y, dest_width, dest_height);
         }
     }
     return links;
@@ -933,7 +954,7 @@ void Page::PopulatePageObject(int index) {
 
     // Populate PageObject From Page
     if (page_object_ &&
-        page_object_->PopulateFromFPDFInstance(page_object, page_.get())) {
+        page_object_->PopulateFromFPDFInstance(document_, page_object, page_.get())) {
         page_objects_[index] = std::move(page_object_);
     }
 }
@@ -977,8 +998,8 @@ void Page::PopulateAnnotations() {
                 auto bounds = Rectangle_f{rect.left, rect.top, rect.right, rect.bottom};
                 annotation = std::make_unique<StampAnnotation>(bounds);
 
-                if (!annotation ||
-                    !annotation->PopulateFromPdfiumInstance(scoped_annot.get(), page_.get())) {
+                if (!annotation || !annotation->PopulateFromPdfiumInstance(
+                                           document_, scoped_annot.get(), page_.get())) {
                     LOGE("Failed to create pdfClient's instance of stamp annotation using "
                          "pdfium instance");
                 }
@@ -1005,8 +1026,8 @@ void Page::PopulateAnnotations() {
                 }
                 annotation = std::make_unique<HighlightAnnotation>(bounds);
 
-                if (!annotation ||
-                    !annotation->PopulateFromPdfiumInstance(scoped_annot.get(), page_.get())) {
+                if (!annotation || !annotation->PopulateFromPdfiumInstance(
+                                           document_, scoped_annot.get(), page_.get())) {
                     LOGE("Failed to create pdfClient's instance of highlight annotation using "
                          "pdfium instance");
                 }
@@ -1021,9 +1042,9 @@ void Page::PopulateAnnotations() {
                 auto bounds = Rectangle_f{rect.left, rect.top, rect.right, rect.bottom};
                 annotation = std::make_unique<FreeTextAnnotation>(bounds);
 
-                if (!annotation ||
-                    !annotation->PopulateFromPdfiumInstance(scoped_annot.get(), page_.get(),
-                                                            form_filler_->GetFormHandle())) {
+                if (!annotation || !annotation->PopulateFromPdfiumInstance(
+                                           document_, scoped_annot.get(), page_.get(),
+                                           form_filler_->GetFormHandle())) {
                     LOGE("Failed to create pdfClient's instance of freetext annotation using "
                          "pdfium instance");
                 }

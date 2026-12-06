@@ -35,6 +35,7 @@ import com.android.photopicker.data.model.MediaPageKey
 import com.android.photopicker.data.model.MediaSource
 import com.android.photopicker.data.model.Provider
 import com.android.photopicker.data.paging.AlbumMediaPagingSource
+import com.android.photopicker.util.test.nonNullableEq
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -43,6 +44,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.any
 import org.mockito.Mock
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
@@ -101,6 +103,7 @@ class AlbumMediaPagingSourceTest {
                 testPhotopickerConfiguration,
                 events,
                 pageSize,
+                userId = 0,
             )
 
         val pageKey = MediaPageKey()
@@ -116,14 +119,17 @@ class AlbumMediaPagingSourceTest {
 
         verify(mockMediaProviderClient, times(1))
             .fetchAlbumMedia(
-                albumId,
-                albumAuthority,
-                pageKey,
-                pageSize,
-                pageSize,
-                contentResolver,
-                availableProviders,
-                testPhotopickerConfiguration,
+                nonNullableEq(albumId),
+                nonNullableEq(albumAuthority),
+                nonNullableEq(pageKey),
+                nonNullableEq(pageSize),
+                nonNullableEq(pageSize),
+                nonNullableEq(contentResolver),
+                nonNullableEq(availableProviders),
+                nonNullableEq(testPhotopickerConfiguration),
+                shouldEnableItemsBeforeAndAfterCounts = nonNullableEq(false),
+                cancellationSignal = any(),
+                userId = nonNullableEq(0),
             )
     }
 }

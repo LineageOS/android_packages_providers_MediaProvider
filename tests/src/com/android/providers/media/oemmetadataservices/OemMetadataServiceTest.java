@@ -110,7 +110,6 @@ public class OemMetadataServiceTest {
     }
 
     @Test
-    @EnableFlags(com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA)
     public void testGetSupportedMimeTypes() throws Exception {
         bindService();
         assertNotNull(mOemMetadataServiceWrapper);
@@ -122,7 +121,6 @@ public class OemMetadataServiceTest {
     }
 
     @Test
-    @EnableFlags(com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA)
     public void testGetOemCustomData() throws Exception {
         bindService();
         assertNotNull(mOemMetadataServiceWrapper);
@@ -148,9 +146,6 @@ public class OemMetadataServiceTest {
     }
 
     @Test
-    @EnableFlags({com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA,
-            com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA_USING_MIMETYPE,
-            Flags.FLAG_ENABLE_OEM_METADATA_USING_MIMETYPE })
     public void testGetOemCustomDataUsingMimeType() throws Exception {
         bindService();
         assertNotNull(mOemMetadataServiceWrapper);
@@ -178,7 +173,6 @@ public class OemMetadataServiceTest {
     }
 
     @Test
-    @EnableFlags(com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA)
     public void testScanOfOemMetadataAndFilterOnReadWithoutPermission() throws Exception {
         IsolatedContext isolatedContext = new IsolatedContext(mContext, "modern",
                 /* asFuseThread */ false);
@@ -222,8 +216,7 @@ public class OemMetadataServiceTest {
     }
 
     @Test
-    @EnableFlags({com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA,
-            com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA_UPDATE})
+    @EnableFlags(com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA_UPDATE)
     public void testTriggerOemMetadataUpdateWithPermission() throws Exception {
         IsolatedContext isolatedContext = new IsolatedContext(mContext, "modern",
                 /* asFuseThread */ false);
@@ -275,8 +268,7 @@ public class OemMetadataServiceTest {
     }
 
     @Test
-    @EnableFlags({com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA,
-            com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA_UPDATE})
+    @EnableFlags(com.android.providers.media.flags.Flags.FLAG_ENABLE_OEM_METADATA_UPDATE)
     public void testTriggerBulkUpdateOemMetadataInNextScan() throws Exception {
         IsolatedContext isolatedContext = new IsolatedContext(mContext, "modern",
                 /* asFuseThread */ false);

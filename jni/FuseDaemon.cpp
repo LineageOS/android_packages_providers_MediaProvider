@@ -116,6 +116,7 @@ constexpr int MAX_USER_ID = UINT32_MAX / PER_USER_RANGE;
 const int MY_UID = getuid();
 const int MY_USER_ID = MY_UID / PER_USER_RANGE;
 const std::string MY_USER_ID_STRING(std::to_string(MY_UID / PER_USER_RANGE));
+const std::string LEVELDB_DELETED_FILES_PREFIX = "deleted-files-";
 
 // Regex copied from FileUtils.java in MediaProvider, but without media directory.
 const std::regex PATTERN_OWNED_PATH(
@@ -864,12 +865,14 @@ static void removeLevelDbConnection(struct fuse* fuse) {
         removeInstance(fuse, VOLUME_INTERNAL);
         removeInstance(fuse, OWNERSHIP_RELATION);
         removeInstance(fuse, VOLUME_EXTERNAL_PRIMARY);
+        removeInstance(fuse, LEVELDB_DELETED_FILES_PREFIX + VOLUME_EXTERNAL_PRIMARY);
     } else {
         // Return "C58E-1702" from the path like "/storage/C58E-1702"
         std::string volume_name = (fuse->path).substr(9);
         // Convert to lowercase
         std::transform(volume_name.begin(), volume_name.end(), volume_name.begin(), ::tolower);
         removeInstance(fuse, volume_name);
+        removeInstance(fuse, LEVELDB_DELETED_FILES_PREFIX + volume_name);
     }
     fuse->level_db_mutex.unlock();
 }
@@ -1129,7 +1132,7 @@ static void pf_getattr(fuse_req_t req,
     MetricLogger logger(FuseOpType::GETATTR);
     struct fuse* fuse = get_fuse(req);
     node* node = fuse->FromInode(ino);
-    if (!node) {
+    if (!node || node->IsDeleted()) {
         fuse_reply_err(req, ENOENT);
         logger.setLogMetric(false);
         return;
@@ -1165,7 +1168,7 @@ static void pf_setattr(fuse_req_t req,
     MetricLogger logger(FuseOpType::SETATTR);
     struct fuse* fuse = get_fuse(req);
     node* node = fuse->FromInode(ino);
-    if (!node) {
+    if (!node || node->IsDeleted()) {
         fuse_reply_err(req, ENOENT);
         logger.setLogMetric(false);
         return;
@@ -1537,7 +1540,6 @@ static int do_rename(fuse_req_t req, fuse_ino_t parent, const char* name, fuse_i
         return EACCES;
     }
 
-    // TODO(b/147408834): Check ENOTEMPTY & EEXIST error conditions before JNI call.
     const int res = fuse->mp->Rename(old_child_path, new_child_path, req->ctx.uid);
     // TODO(b/145663158): Lookups can go out of sync if file/directory is actually moved but
     // EFAULT/EIO is reported due to JNI exception.
@@ -1668,7 +1670,7 @@ static bool do_passthrough_enable(fuse_req_t req, struct fuse_file_info* fi, uns
 }
 
 static OpenInfo parse_open_flags(const string& path, const int in_flags) {
-    const bool for_write = in_flags & (O_WRONLY | O_RDWR);
+    const bool for_write = in_flags & (O_WRONLY | O_RDWR | O_TRUNC);
     int out_flags = in_flags;
     bool direct_io = false;
 
@@ -2002,7 +2004,11 @@ static void pf_release(fuse_req_t req,
 
     fuse->fadviser.Close(h->fd);
     if (node) {
-        node->DestroyHandle(h);
+        int backing_id = node->GetBackingId();
+        bool deleted = node->DestroyHandle(h);
+        if (deleted && backing_id) {
+            fuse_passthrough_close(req, backing_id);
+        }
     }
 
     fuse_reply_err(req, 0);
@@ -2095,8 +2101,6 @@ static void do_readdir_common(fuse_req_t req,
     size_t len = std::min<size_t>(size, READDIR_BUF);
     char buf[READDIR_BUF];
     size_t used = 0;
-    std::shared_ptr<DirectoryEntry> de;
-
     struct fuse_entry_param e;
     size_t entry_size = 0;
 
@@ -2138,20 +2142,20 @@ static void do_readdir_common(fuse_req_t req,
     // Check for errors. Any error/exception occurred while obtaining directory
     // entries will be indicated by marking first directory entry name as empty
     // string. In the erroneous case corresponding d_type will hold error number.
-    if (num_directory_entries && h->de[0]->d_name.empty()) {
-        fuse_reply_err(req, h->de[0]->d_type);
+    if (num_directory_entries && h->de[0].d_name.empty()) {
+        fuse_reply_err(req, h->de[0].d_type);
         return;
     }
 
     while (h->next_off < num_directory_entries) {
-        de = h->de[h->next_off];
+        const DirectoryEntry& de = h->de[h->next_off];
         entry_size = 0;
         h->next_off++;
         if (plus) {
             int error_code = 0;
             // Skip validating user and app access as they are already performed on parent node
-            if (do_lookup(req, ino, de->d_name.c_str(), &e, &error_code, FuseOp::readdir, false)) {
-                entry_size = fuse_add_direntry_plus(req, buf + used, len - used, de->d_name.c_str(),
+            if (do_lookup(req, ino, de.d_name.c_str(), &e, &error_code, FuseOp::readdir, false)) {
+                entry_size = fuse_add_direntry_plus(req, buf + used, len - used, de.d_name.c_str(),
                                                     &e, h->next_off);
             } else {
                 // Ignore lookup errors on
@@ -2168,10 +2172,10 @@ static void do_readdir_common(fuse_req_t req,
         } else {
             // This should never happen because we have readdir_plus enabled without adaptive
             // readdir_plus, FUSE_CAP_READDIRPLUS_AUTO
-            LOG(WARNING) << "Handling plain readdir for " << de->d_name << ". Invalid d_ino";
+            LOG(WARNING) << "Handling plain readdir for " << de.d_name << ". Invalid d_ino";
             e.attr.st_ino = FUSE_UNKNOWN_INO;
-            e.attr.st_mode = de->d_type << 12;
-            entry_size = fuse_add_direntry(req, buf + used, len - used, de->d_name.c_str(), &e.attr,
+            e.attr.st_mode = de.d_type << 12;
+            entry_size = fuse_add_direntry(req, buf + used, len - used, de.d_name.c_str(), &e.attr,
                                            h->next_off);
         }
         // If buffer in fuse_add_direntry[_plus] is not large enough then
@@ -2274,7 +2278,11 @@ static void pf_releasedir(fuse_req_t req,
     dirhandle* h = reinterpret_cast<dirhandle*>(fi->fh);
     TRACE_NODE(node, req);
     if (node) {
-        node->DestroyDirHandle(h);
+        int backing_id = node->GetBackingId();
+        bool deleted = node->DestroyDirHandle(h);
+        if (deleted && backing_id) {
+            fuse_passthrough_close(req, backing_id);
+        }
     }
 
     fuse_reply_err(req, 0);
@@ -2884,6 +2892,8 @@ void FuseDaemon::SetupLevelDbInstances() {
         SetupLevelDbConnection(VOLUME_EXTERNAL_PRIMARY);
         // Create level db instance to store owner id to owner package name and vice versa relation
         SetupLevelDbConnection(OWNERSHIP_RELATION);
+        // Create level db instance to store deleted files
+        SetupLevelDbConnection(LEVELDB_DELETED_FILES_PREFIX + VOLUME_EXTERNAL_PRIMARY);
         fuse->level_db_mutex.unlock();
     }
 }
@@ -2893,6 +2903,8 @@ void FuseDaemon::SetupPublicVolumeLevelDbInstance(const std::string& volume_name
     fuse->level_db_mutex.lock();
     // Create level db instance for public volume
     SetupLevelDbConnection(volume_name);
+    // Create level db instance for deleted files of public volume
+    SetupLevelDbConnection(LEVELDB_DELETED_FILES_PREFIX + volume_name);
     fuse->level_db_mutex.unlock();
 }
 
@@ -2920,6 +2932,24 @@ void FuseDaemon::DeleteFromLevelDb(const std::string& key) {
     if (!status.ok()) {
         LOG(ERROR) << "Failure in leveldb delete for key: " << key
                    << " from volume:" << volume_name;
+    }
+    fuse->level_db_mutex.unlock();
+}
+
+void FuseDaemon::DeleteFromLevelDb(const std::string& instance_name, const std::string& key) {
+    fuse->level_db_mutex.lock();
+    if (!CheckLevelDbConnection(instance_name)) {
+        fuse->level_db_mutex.unlock();
+        LOG(ERROR) << "DeleteFromLevelDb: Missing leveldb connection for instance: "
+                   << instance_name;
+        return;
+    }
+
+    leveldb::Status status;
+    status = fuse->level_db_connection_map[instance_name]->Delete(leveldb::WriteOptions(), key);
+    if (!status.ok()) {
+        LOG(ERROR) << "Failure in leveldb delete for key: " << key
+                   << " from instance:" << instance_name;
     }
     fuse->level_db_mutex.unlock();
 }

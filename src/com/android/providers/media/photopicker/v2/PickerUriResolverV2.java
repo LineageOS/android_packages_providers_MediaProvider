@@ -41,6 +41,7 @@ public class PickerUriResolverV2 {
     public static final String BASE_PICKER_PATH =
             PICKER_INTERNAL_PATH_SEGMENT + "/" + PICKER_V2_PATH_SEGMENT + "/";
     public static final String AVAILABLE_PROVIDERS_PATH_SEGMENT = "available_providers";
+    public static final String SELECTED_CLOUD_PROVIDER_PATH_SEGMENT = "selected_cloud_provider";
     public static final String COLLECTION_INFO_PATH_SEGMENT = "collection_info";
     public static final String MEDIA_PATH_SEGMENT = "media";
     public static final String ALBUM_PATH_SEGMENT = "album";
@@ -53,7 +54,7 @@ public class PickerUriResolverV2 {
     private static final String PREVIEW_PATH_SEGMENT = "preview";
     private static final String PRE_SELECTION_PATH_SEGMENT = "pre_selection";
     private static final String SEARCH_SUGGESTIONS_PATH_SEGMENT = "search_suggestions";
-    private static final String CATEGORIES_PATH_SEGMENT = "categories";
+    public static final String CATEGORIES_PATH_SEGMENT = "categories";
     public static final String MEDIA_SETS_PATH_SEGMENT = "media_sets";
     public static final String MEDIA_SET_CONTENTS_PATH_SEGMENT = "media_set_contents";
 

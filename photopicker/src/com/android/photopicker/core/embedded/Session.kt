@@ -15,6 +15,7 @@
  */
 package com.android.photopicker.core.embedded
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager.ApplicationInfoFlags
 import android.content.pm.PackageManager.NameNotFoundException
@@ -25,16 +26,15 @@ import android.os.Build
 import android.os.IBinder
 import android.os.RemoteException
 import android.util.Log
+import android.view.Display
 import android.view.SurfaceControlViewHost
+import android.view.View
 import android.widget.photopicker.EmbeddedPhotoPickerFeatureInfo
 import android.widget.photopicker.IEmbeddedPhotoPickerClient
 import android.widget.photopicker.IEmbeddedPhotoPickerSession
 import android.widget.photopicker.ParcelableException
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
-import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.annotation.RequiresApi
-import androidx.compose.foundation.ComposeFoundationFlags
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -43,7 +43,13 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.flowWithLifecycle
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.navigationevent.NavigationEventDispatcher
+import androidx.navigationevent.OnBackInvokedDefaultInput
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.android.photopicker.core.Background
 import com.android.photopicker.core.EmbeddedServiceComponent
 import com.android.photopicker.core.Main
@@ -70,12 +76,20 @@ import com.android.photopicker.core.user.UserMonitor
 import com.android.photopicker.data.DataService
 import com.android.photopicker.data.model.Media
 import com.android.photopicker.extensions.requireSystemService
+import com.android.photopicker.features.locationmetadata.LocationAwarePickerUriUtils
+import com.android.photopicker.features.locationmetadata.LocationConsentDialogOverlay
+import com.android.photopicker.features.locationmetadata.LocationMetadataFeature
+import com.android.photopicker.features.locationmetadata.LocationMetadataTelemetryMapper
+import com.android.photopicker.features.locationmetadata.LocationMetadataViewModel
+import com.android.photopicker.features.locationmetadata.LocationSharingState
 import com.android.photopicker.util.LocalLocalizationHelper
 import com.android.photopicker.util.rememberLocalizationHelper
 import dagger.Lazy
 import dagger.hilt.EntryPoint
 import dagger.hilt.EntryPoints
 import dagger.hilt.InstallIn
+import java.util.NoSuchElementException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -111,6 +125,10 @@ internal typealias SessionFactory =
  * the client app, such as notifyVisibilityChanged, and ultimately destroys the lifecycle when the
  * session is closed.
  *
+ * Note: An embedded session cannot be opened when the device screen is locked. Attempting to
+ * instantiate a [Session] while keyguard is locked will invoke
+ * [IEmbeddedPhotoPickerClient.onSessionError] and throw an [IllegalStateException].
+ *
  * @property context The service context which will be used for initializing Photopicker and the
  *   associated ComposeView.
  * @property component the [EmbeddedServiceComponent] which contains this session's individual hilt
@@ -119,12 +137,16 @@ internal typealias SessionFactory =
  * @property clientUid The uid of the client application that is opening the embedded photopicker.
  * @property hostToken Binder token from the client for the [SurfaceControlViewHost].
  * @property displayId the displayId to locate the display for the [SurfaceControlViewHost]. This
- *   must resolve to a corresponding display in [DisplayManager] or the Session will crash.
+ *   must resolve to a corresponding display in [DisplayManager] or an [IllegalArgumentException]
+ *   will be thrown.
  * @property width the width in pixels of the embedded view
  * @property height the height in pixels of the embedded view
  * @property featureInfo The API featureInfo from the client to set in [photopickerConfiguration]
  * @property clientCallback The Binder IPC callback for the session to send signals to the client.
  *   dependencies.
+ * @property grantUriPermission A function to grant URI permissions to the client package.
+ * @property revokeUriPermission A function to revoke URI permissions from the client package.
+ * @property onSessionClosed A callback function to be invoked when the session is closed.
  * @see [EmbeddedServiceModule] for dependency implementations
  */
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -141,6 +163,7 @@ open class Session(
     private val clientCallback: IEmbeddedPhotoPickerClient,
     private val grantUriPermission: (packageName: String, uri: Uri) -> EmbeddedService.GrantResult,
     private val revokeUriPermission: (packageName: String, uri: Uri) -> EmbeddedService.GrantResult,
+    private val onSessionClosed: (session: Session) -> Unit,
     // TODO(b/354929684): Replace AIDL implementations with wrapper classes.
 ) : IEmbeddedPhotoPickerSession.Stub(), IBinder.DeathRecipient {
 
@@ -181,6 +204,8 @@ open class Session(
         fun selection(): Lazy<Selection<Media>>
 
         fun userMonitor(): Lazy<UserMonitor>
+
+        fun viewModelFactory(): Lazy<EmbeddedViewModelFactory>
     }
 
     /** A set of Session specific dependencies that are only used by this session instance */
@@ -190,6 +215,16 @@ open class Session(
     private val _embeddedViewLifecycle: EmbeddedLifecycle = _dependencies.lifecycle()
     private val _main: CoroutineDispatcher = _dependencies.mainDispatcher()
     private val _backgroundScope: CoroutineScope = _dependencies.backgroundScope()
+
+    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+    lateinit var _locationMetadataViewModel: LocationMetadataViewModel
+
+    private val isLocationMetadataFeatureEnabled: Boolean
+        get() =
+            _dependencies
+                .featureManager()
+                .get()
+                .isFeatureEnabled(LocationMetadataFeature::class.java)
 
     // Wrap this in a lazy to prevent the [DataService] from getting initialized before the
     // ComposeView is started.
@@ -206,7 +241,13 @@ open class Session(
     private val _host: SurfaceControlViewHost
     private val _view: ComposeView
     private val _stateManager: EmbeddedStateManager
-    private val _onBackInvokedCallback: OnBackInvokedCallback
+
+    // Map to track the EXACT URI string that was granted to the client.
+    // Key: The base mediaUri (e.g., content://media/picker/.../123)
+    // Value: The granted URI (e.g., content://media/picker.location-true/.../123)
+    private val grantedUrisMap = ConcurrentHashMap<Uri, Uri>()
+
+    private var _viewAttachListener: View.OnAttachStateChangeListener? = null
 
     fun getView(): ComposeView = _view
 
@@ -222,6 +263,22 @@ open class Session(
     var isActive = AtomicBoolean(true)
 
     init {
+        val keyguardManager = context.getSystemService(KeyguardManager::class.java)
+        if (keyguardManager?.isKeyguardLocked == true) {
+            // TODO(b/558732296):Provide mechanism or error guidance for Embedded Photopicker
+            // client to dismiss keyguard.
+            val exception =
+                IllegalStateException(
+                    "Cannot open EmbeddedPhotoPickerSession when device is locked."
+                )
+            try {
+                clientCallback.onSessionError(ParcelableException(exception))
+            } catch (e: RemoteException) {
+                Log.e(TAG, "onSessionError failed: client binder is likely dead.", e)
+            }
+            isActive.set(false)
+            throw exception
+        }
 
         // Mark the [EmbeddedLifecycle] associated with the session as created when this class is
         // instantiated.
@@ -266,12 +323,44 @@ open class Session(
         // re-initialize.
         Log.d(TAG, "EmbeddedConfiguration is stable, UI will now start.")
 
+        if (isLocationMetadataFeatureEnabled) {
+            _locationMetadataViewModel =
+                androidx.lifecycle
+                    .ViewModelProvider(
+                        _embeddedViewLifecycle,
+                        _dependencies.viewModelFactory().get(),
+                    )
+                    .get(LocationMetadataViewModel::class.java)
+        }
+
         // Picker event logger starts listening for events dispatched throughout the session
         startListeningToTelemetryEvents()
 
         _view = createPhotopickerComposeView(context)
-        _onBackInvokedCallback = setupBackInvokedCallback()
-        _host = createSurfaceControlViewHost(context, displayId, hostToken)
+
+        val displayManager: DisplayManager = context.requireSystemService()
+        val display = displayManager.getDisplay(displayId)
+        if (display == null) {
+            val exception =
+                IllegalArgumentException(
+                    "The displayId provided to openSession did not result in a valid display."
+                )
+            try {
+                clientCallback.onSessionError(ParcelableException(exception))
+            } catch (e: RemoteException) {
+                Log.e(TAG, "onSessionError failed: client binder is likely dead.", e)
+            }
+            // Close the session to cleanup view/lifecycle
+            runBlocking(_main) {
+                _embeddedViewLifecycle.onStop()
+                _embeddedViewLifecycle.onDestroy()
+            }
+            isActive.set(false)
+            throw exception
+        }
+
+        _host = createSurfaceControlViewHost(context, display, hostToken)
+
         // This initialization should happen only after receiving the [_host]
         _stateManager =
             EmbeddedStateManager(
@@ -279,6 +368,8 @@ open class Session(
                 themeNightMode = featureInfo.themeNightMode,
                 initialExpandedState = featureInfo.isPickerLaunchedInExpandedState,
             )
+
+        setupViewAttachListenerForBackCallback()
         runBlocking(_main) { _host.setView(_view, width, height) }
 
         // Log the picker launch details
@@ -302,6 +393,35 @@ open class Session(
         }
     }
 
+    /**
+     * Sets up a View attach state listener to attach the onBackInvokedCallback to the latest
+     * [NavigationEventDispatcher] when the view is attached.
+     */
+    private fun setupViewAttachListenerForBackCallback() {
+        // Store the listener so we can remove it on close to prevent memory leaks
+        val listener =
+            object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    Log.d(TAG, "onViewAttachedToWindow")
+                    val dispatcher = _view.findOnBackInvokedDispatcher()
+                    if (dispatcher != null) {
+                        _embeddedViewLifecycle.navigationEventDispatcher.addInput(
+                            OnBackInvokedDefaultInput(dispatcher),
+                            NavigationEventDispatcher.PRIORITY_DEFAULT,
+                        )
+                    } else {
+                        Log.w(TAG, "findOnBackInvokedDispatcher returned null on view attach")
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    Log.d(TAG, "onViewDetachedFromWindow")
+                }
+            }
+        _viewAttachListener = listener
+        _view.addOnAttachStateChangeListener(listener)
+    }
+
     override fun close() {
         if (!isActive.get()) {
             // session is already closed and the binder is still alive
@@ -315,15 +435,43 @@ open class Session(
         // Closing this session, and it can never be reactivated.
         isActive.set(false)
 
+        // Call the callback to remove the session from service list
+        onSessionClosed(this)
+
+        if (isLocationMetadataFeatureEnabled) {
+            // Explicitly clear the URI tracking map to free memory
+            grantedUrisMap.clear()
+        }
+
         // Log the final state of the session
         reportSessionInfo()
 
         // Mark the [EmbeddedLifecycle] associated with the session as destroyed when this class is
         // closed. Block until the call is complete to ensure the lifecycle is marked as destroyed.
         runBlocking(_main) {
-            _view
-                .findOnBackInvokedDispatcher()
-                ?.unregisterOnBackInvokedCallback(_onBackInvokedCallback)
+            // Clean up the attach listener to prevent memory leaks
+            _viewAttachListener?.let { _view.removeOnAttachStateChangeListener(it) }
+            _viewAttachListener = null
+
+            // Safely persist the user's location sharing choice before the underlying
+            // SurfaceControlViewHost and lifecycle are completely destroyed.
+            if (isLocationMetadataFeatureEnabled) {
+                try {
+                    _locationMetadataViewModel.persistLocationSharingChoice()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to persist location choice during session close", e)
+                }
+            }
+
+            try {
+                clientCallback.asBinder()?.unlinkToDeath(this@Session, 0)
+            } catch (e: NoSuchElementException) {
+                Log.w(TAG, "Failed to unlink death recipient during close", e)
+            }
+            _view.disposeComposition()
+            _view.setViewTreeLifecycleOwner(null)
+            _view.setViewTreeViewModelStoreOwner(null)
+            _view.setViewTreeSavedStateRegistryOwner(null)
             _host.release()
             _embeddedViewLifecycle.onDestroy()
         }
@@ -335,7 +483,6 @@ open class Session(
             // Binder died here, so close session
             close()
         }
-        clientCallback.asBinder()?.unlinkToDeath(this, 0)
     }
 
     /**
@@ -346,20 +493,14 @@ open class Session(
      * coroutine on the @Main dispatcher and block until that coroutine has completed.
      *
      * @param context The service context
-     * @param displayId the displayId to locate the display for the [SurfaceControlViewHost]. This
-     *   must resolve to a corresponding display in [DisplayManager] or the Session will crash.
+     * @param display the display for the [SurfaceControlViewHost].
      * @param hostToken A [Binder] token from the client to pass to the [SurfaceControlViewHost]
      */
     private fun createSurfaceControlViewHost(
         context: Context,
-        displayId: Int,
+        display: Display,
         hostToken: IBinder,
     ): SurfaceControlViewHost {
-        val displayManager: DisplayManager = context.requireSystemService()
-        val display =
-            checkNotNull(displayManager.getDisplay(displayId)) {
-                "The displayId provided to openSession did not result in a valid display."
-            }
         return runBlocking(_main) { SurfaceControlViewHost(context, display, hostToken) }
     }
 
@@ -375,10 +516,6 @@ open class Session(
      */
     @OptIn(ExperimentalFoundationApi::class)
     private fun createPhotopickerComposeView(context: Context): ComposeView {
-
-        // TODO(b/489370878): Remove disabling Compose Prefetch once it is stable
-        ComposeFoundationFlags.isPausableCompositionInPrefetchEnabled = false
-
         // Creates embedded photopicker view and wraps it in [ComposeView].
         // This view is then wrapped in SurfacePackage by the [Session] and sent to client.
         return runBlocking(_main) {
@@ -408,7 +545,7 @@ open class Session(
                             // Embedded photopicker specific providers
                             LocalEmbeddedLifecycle provides _embeddedViewLifecycle,
                             LocalViewModelStoreOwner provides _embeddedViewLifecycle,
-                            LocalOnBackPressedDispatcherOwner provides _embeddedViewLifecycle,
+                            LocalNavigationEventDispatcherOwner provides _embeddedViewLifecycle,
                             LocalEmbeddedState provides embeddedState,
                             LocalLocalizationHelper provides rememberLocalizationHelper(),
                         ) {
@@ -426,6 +563,24 @@ open class Session(
                                         _backgroundScope.launch { onMediaSelectionConfirmed() }
                                     },
                                 )
+
+                                /**
+                                 * Shows a user consent dialog when the calling app requests
+                                 * location metadata for the first time.
+                                 *
+                                 * This dialog is shown only once per app upon its first request for
+                                 * location metadata, asking the user for their location sharing
+                                 * preference. While this dialog is visible, and until the user
+                                 * makes a choice, all interactions with the underlying PhotoPicker
+                                 * surface are blocked.
+                                 *
+                                 * After the user makes their choice, the location button status is
+                                 * updated accordingly. The user can subsequently change their
+                                 * choice at any time using the location button on the PhotoPicker.
+                                 */
+                                if (isLocationMetadataFeatureEnabled) {
+                                    LocationConsentDialogOverlay(_locationMetadataViewModel)
+                                }
                             }
                         }
                     }
@@ -466,18 +621,44 @@ open class Session(
                     val grantedUris: MutableList<Uri> = mutableListOf()
                     val revokedUris: MutableList<Uri> = mutableListOf()
 
+                    val config = _dependencies.configurationManager().get().configuration.value
+
+                    val locationState =
+                        if (isLocationMetadataFeatureEnabled) {
+                            _locationMetadataViewModel.locationSharingState.value
+                        } else null
+
+                    // If the user's location sharing preference is not yet initialized
+                    // (Uninitialized), is still loading (Loading), or no user choice preference is
+                    // found yet (Crash/NoState), location sharing will default to false.
+                    val isLocationSharedByUser =
+                        (locationState as? LocationSharingState.Loaded)?.isLocationEnabled ?: false
+
+                    val shouldModifyUrisForLocation =
+                        isLocationMetadataFeatureEnabled &&
+                            config.locationMetadataAccessRequested &&
+                            isLocationSharedByUser
+
                     // Grant uri to newly selected media and notify client
                     newlySelectedMedia.iterator().forEach { item ->
-                        val result = grantUriPermission(clientPackageName, item.mediaUri)
+                        val uriToGrant =
+                            if (shouldModifyUrisForLocation)
+                                LocationAwarePickerUriUtils.modifyUriForLocation(item.mediaUri)
+                            else item.mediaUri
+
+                        val result = grantUriPermission(clientPackageName, uriToGrant)
                         if (result == EmbeddedService.GrantResult.SUCCESS) {
-                            grantedUris.add(item.mediaUri)
+                            grantedUris.add(uriToGrant)
+
+                            // Track the modified string!
+                            grantedUrisMap[item.mediaUri] = uriToGrant
 
                             // Report media item selected
                             reportMediaItemStatus(item, Telemetry.MediaStatus.SELECTED)
                         } else {
                             Log.w(
                                 TAG,
-                                "Error granting permission to uri ${item.mediaUri} " +
+                                "Error granting permission to uri $uriToGrant " +
                                     "for package $clientPackageName",
                             )
                         }
@@ -485,16 +666,23 @@ open class Session(
 
                     // Revoke uri to newly selected media and notify client
                     unselectedMedia.iterator().forEach { item ->
-                        val result = revokeUriPermission(clientPackageName, item.mediaUri)
+                        // Look up the exact modified URI we granted from the map.
+                        // Fallback to the base mediaUri if it isn't in the map.
+                        val uriToRevoke = grantedUrisMap[item.mediaUri] ?: item.mediaUri
+
+                        val result = revokeUriPermission(clientPackageName, uriToRevoke)
                         if (result == EmbeddedService.GrantResult.SUCCESS) {
-                            revokedUris.add(item.mediaUri)
+                            revokedUris.add(uriToRevoke)
+
+                            // Remove from tracking map
+                            grantedUrisMap.remove(item.mediaUri)
 
                             // Report media item unselected
                             reportMediaItemStatus(item, Telemetry.MediaStatus.UNSELECTED)
                         } else {
                             Log.w(
                                 TAG,
-                                "Error revoking permission to uri ${item.mediaUri} " +
+                                "Error revoking permission to uri $uriToRevoke " +
                                     "for package $clientPackageName",
                             )
                         }
@@ -625,7 +813,13 @@ open class Session(
         }
     }
 
-    private fun onMediaSelectionConfirmed() {
+    private suspend fun onMediaSelectionConfirmed() {
+        // Safely wait for the user's location preference to save to the database before
+        // notifying the host app that the session is complete.
+        if (isLocationMetadataFeatureEnabled) {
+            _locationMetadataViewModel.persistLocationSharingChoice()
+        }
+
         try {
             clientCallback.onSelectionComplete()
         } catch (e: RemoteException) {
@@ -640,22 +834,6 @@ open class Session(
             _dependencies.dataService().get().ensureProviders()
             _dependencies.bannerManager().get().refreshBanners()
         }
-    }
-
-    private fun setupBackInvokedCallback(): OnBackInvokedCallback {
-        val callback = OnBackInvokedCallback {
-            try {
-                clientCallback.onSelectionComplete()
-            } catch (e: RemoteException) {
-                Log.e(TAG, "onSelectionComplete failed: client binder is likely dead.", e)
-            }
-        }
-        runBlocking(_main) {
-            _view
-                .findOnBackInvokedDispatcher()
-                ?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-        }
-        return callback
     }
 
     // ---------- Begin Telemetry event functions ----------
@@ -698,6 +876,32 @@ open class Session(
                 Telemetry.PickerStatus.CONFIRMED
             else Telemetry.PickerStatus.CANCELED
 
+        val isLocationMetadataAccessRequested =
+            _dependencies
+                .configurationManager()
+                .get()
+                .configuration
+                .value
+                .locationMetadataAccessRequested
+
+        val locationButtonInitialState =
+            if (isLocationMetadataFeatureEnabled && isLocationMetadataAccessRequested) {
+                LocationMetadataTelemetryMapper.map(
+                    state = _locationMetadataViewModel.locationSharingInitialState.value
+                )
+            } else {
+                Telemetry.LocationSharingState.LOCATION_SHARING_STATE_UNSPECIFIED
+            }
+
+        val locationButtonFinalState =
+            if (isLocationMetadataFeatureEnabled && isLocationMetadataAccessRequested) {
+                LocationMetadataTelemetryMapper.map(
+                    state = _locationMetadataViewModel.locationSharingState.value
+                )
+            } else {
+                Telemetry.LocationSharingState.LOCATION_SHARING_STATE_UNSPECIFIED
+            }
+
         dispatchReportPhotopickerSessionInfoEvent(
             coroutineScope = _backgroundScope,
             lazyEvents = _dependencies.events(),
@@ -707,6 +911,8 @@ open class Session(
             lazyUserMonitor = _dependencies.userMonitor(),
             lazyMediaSelection = _dependencies.selection(),
             pickerStatus = pickerStatus,
+            locationButtonInitialState = locationButtonInitialState,
+            locationButtonFinalState = locationButtonFinalState,
         )
     }
 

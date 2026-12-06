@@ -30,13 +30,19 @@ import static com.google.common.truth.Truth.assertWithMessage;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 
 import android.Manifest;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.mtp.MtpConstants;
+import android.os.Build;
 import android.os.UserHandle;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Column;
 import android.provider.ExportedSince;
 import android.provider.MediaStore;
@@ -46,10 +52,14 @@ import android.provider.MediaStore.Files.FileColumns;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
 import androidx.collection.ArraySet;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.android.providers.media.dao.FileRow;
+import com.android.providers.media.flags.Flags;
 import com.android.providers.media.localsearch.MediaProcessingStatus;
 import com.android.providers.media.stableuris.dao.BackupIdRow;
 import com.android.providers.media.util.FileUtils;
@@ -59,6 +69,7 @@ import com.google.common.collect.ImmutableSet;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -74,6 +85,9 @@ public class DatabaseHelperTest {
 
     private static Context sIsolatedContext;
 
+    @Rule
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     private static ProjectionHelper sProjectionHelper;
 
     @Before
@@ -81,6 +95,7 @@ public class DatabaseHelperTest {
         InstrumentationRegistry.getInstrumentation().getUiAutomation()
                 .adoptShellPermissionIdentity(
                         Manifest.permission.INTERACT_ACROSS_USERS,
+                        android.Manifest.permission.LOG_COMPAT_CHANGE,
                         android.Manifest.permission.READ_COMPAT_CHANGE_CONFIG,
                         android.Manifest.permission.READ_DEVICE_CONFIG);
         final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -253,6 +268,157 @@ public class DatabaseHelperTest {
 
             helper.runWithTransaction((db) -> {
                 return 0;
+            });
+        }
+    }
+
+    @Test
+    @SdkSuppress(maxSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    public void testRunWithReadOnlyTransaction_olderPlatformsFallback_readsSuccessfully()
+            throws Exception {
+        try (DatabaseHelper helper = new DatabaseHelperC(sIsolatedContext, TEST_CLEAN_DB)) {
+            boolean readSuccess = helper.runWithReadOnlyTransaction((db) -> {
+                try (Cursor c = db.query("sqlite_master", null, null, null, null, null, null)) {
+                    return c != null;
+                }
+            });
+            assertThat(readSuccess).isTrue();
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testRunWithReadOnlyTransaction_enforcesWriteConstraints() throws Exception {
+        try (DatabaseHelper helper = new DatabaseHelperC(sIsolatedContext, TEST_CLEAN_DB)) {
+            // Verify read succeeds under optimized boundary
+            boolean readSuccess = helper.runWithReadOnlyTransaction((db) -> {
+                try (Cursor c = db.query("sqlite_master", null, null, null, null, null, null)) {
+                    return c != null;
+                }
+            });
+            assertThat(readSuccess).isTrue();
+
+            // Verify write throws constraint violation
+            assertThrows(Exception.class, () -> {
+                helper.runWithReadOnlyTransaction((db) -> {
+                    ContentValues values = new ContentValues();
+                    values.put(FileColumns.DATA, "/storage/emulated/0/DCIM/readonly_test.jpg");
+                    return db.insertOrThrow("files", null, values);
+                });
+            });
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testRunWithReadOnlyTransaction_flagDisabled_fallbackPermitsWrites()
+            throws Exception {
+        try (DatabaseHelper helper = new DatabaseHelperC(sIsolatedContext, TEST_CLEAN_DB)) {
+            // Verify read succeeds
+            boolean readSuccess = helper.runWithReadOnlyTransaction((db) -> {
+                try (Cursor c = db.query("sqlite_master", null, null, null, null, null, null)) {
+                    return c != null;
+                }
+            });
+            assertThat(readSuccess).isTrue();
+
+            // Verify write succeeds under fallback mode
+            long id = helper.runWithReadOnlyTransaction((db) -> {
+                ContentValues values = new ContentValues();
+                values.put(FileColumns.DATA, "/storage/emulated/0/DCIM/readonly_fallback.jpg");
+                return db.insert("files", null, values);
+            });
+            assertThat(id).isNotEqualTo(-1);
+            // Clean up inserted row
+            helper.runWithTransaction((db) -> {
+                return db.delete("files", FileColumns._ID + "=?",
+                        new String[]{String.valueOf(id)});
+            });
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testNestedTransactionsWithReadOnly() throws Exception {
+        try (DatabaseHelper helper = new DatabaseHelperC(sIsolatedContext, TEST_CLEAN_DB)) {
+            // Start an outer read-write transaction
+            helper.beginTransaction();
+            long id = -1;
+            try {
+                // Nested read-only call should run directly within the outer read-write context
+                id = helper.runWithReadOnlyTransaction((db) -> {
+                    ContentValues values = new ContentValues();
+                    values.put(FileColumns.DATA, "/storage/emulated/0/DCIM/nested_test.jpg");
+                    return db.insert("files", null, values);
+                });
+                // Because the outer context is read-write, writes should succeed
+                assertThat(id).isNotEqualTo(-1);
+                helper.setTransactionSuccessful();
+            } finally {
+                helper.endTransaction();
+                if (id != -1) {
+                    final long finalId = id;
+                    helper.runWithTransaction((db) -> {
+                        return db.delete("files", FileColumns._ID + "=?",
+                                new String[]{String.valueOf(finalId)});
+                    });
+                }
+            }
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    public void testBeginTransactionReadOnly() throws Exception {
+        try (DatabaseHelper helper = new DatabaseHelperC(sIsolatedContext, TEST_CLEAN_DB)) {
+            helper.beginTransactionReadOnly();
+            try {
+                // Verify read works
+                helper.runWithReadOnlyTransaction((db) -> {
+                    try (Cursor c = db.query("sqlite_master", null, null, null, null, null, null)) {
+                        assertThat(c).isNotNull();
+                    }
+                    return null;
+                });
+
+                // Verify write throws inside active read-only context
+                assertThrows(Exception.class, () -> {
+                    helper.runWithReadOnlyTransaction((db) -> {
+                        ContentValues values = new ContentValues();
+                        values.put(FileColumns.DATA, "/storage/emulated/0/DCIM/manual_ro_test.jpg");
+                        return db.insertOrThrow("files", null, values);
+                    });
+                });
+
+                helper.setTransactionSuccessful();
+            } finally {
+                helper.endTransaction();
+            }
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testNestedWriteInsideReadOnlyThrows() throws Exception {
+        try (DatabaseHelper helper = new DatabaseHelperC(sIsolatedContext, TEST_CLEAN_DB)) {
+            helper.runWithReadOnlyTransaction((db) -> {
+                // Inner block requests a write transaction, but executes inline under
+                // read-only constraints
+                assertThrows(Exception.class, () -> {
+                    helper.runWithTransaction((writeDb) -> {
+                        ContentValues values = new ContentValues();
+                        values.put(FileColumns.DATA,
+                                "/storage/emulated/0/DCIM/nested_throws_test.jpg");
+                        return writeDb.insertOrThrow("files", null, values);
+                    });
+                });
+                return null;
             });
         }
     }
@@ -798,6 +964,112 @@ public class DatabaseHelperTest {
                 assertEquals(0, c.getInt(
                         c.getColumnIndexOrThrow(MediaProcessingStatus.METADATA_LABEL_STATUS)));
             }
+        }
+    }
+
+    @Test
+    public void testDeletedFilesTable() throws Exception {
+        try (DatabaseHelper helper = new DatabaseHelperC(sIsolatedContext, TEST_UPGRADE_DB)) {
+            SQLiteDatabase db = helper.getWritableDatabaseForTest();
+            final int testRowId = 123;
+            final String testVolume = VOLUME_EXTERNAL_PRIMARY;
+
+            // Insert a new row in the upgraded schema
+            final ContentValues values = new ContentValues();
+            values.put("_id", testRowId);
+            values.put("media_type", FileColumns.MEDIA_TYPE_IMAGE);
+            values.put("deleted_generation", 1);
+            values.put("volume_name", testVolume);
+            assertThat(db.insert("deleted_files", null, values)).isNotEqualTo(-1);
+
+            String selection = "_id=" + testRowId;
+            try (Cursor c = db.query("deleted_files", null, selection, null, null, null, null)) {
+                assertEquals(1, c.getCount());
+                c.moveToNext();
+                assertEquals(testRowId, c.getLong(c.getColumnIndexOrThrow("_id")));
+                assertEquals(FileColumns.MEDIA_TYPE_IMAGE,
+                        c.getInt(c.getColumnIndexOrThrow("media_type")));
+                assertEquals(1,
+                        c.getInt(c.getColumnIndexOrThrow("deleted_generation")));
+                assertEquals(testVolume,
+                        c.getString(c.getColumnIndexOrThrow("volume_name")));
+            }
+        }
+    }
+
+    /**
+     * Verifies that the {@link DatabaseHelper.OnFilesChangeListener#onDelete} callback
+     * receives the correct {@code format} value from the {@code files_delete} trigger.
+     * This is crucial for distinguishing between file and folder deletions.
+     */
+    @Test
+    public void testOnDeleteCallbackIncludesFormat() throws Exception {
+        final ArraySet<FileRow> deletedRows = new ArraySet<>();
+        DatabaseHelper.OnFilesChangeListener listener = new DatabaseHelper.OnFilesChangeListener() {
+            @Override
+            public void onInsert(@NonNull DatabaseHelper helper, @NonNull FileRow insertedRow) {
+            }
+
+            @Override
+            public void onUpdate(@NonNull DatabaseHelper helper, @NonNull FileRow oldRow,
+                    @NonNull FileRow newRow) {
+            }
+
+            @Override
+            public void onDelete(@NonNull DatabaseHelper helper, @NonNull FileRow deletedRow) {
+                deletedRows.add(deletedRow);
+            }
+        };
+
+        try (DatabaseHelper helper = new DatabaseHelper(sIsolatedContext, TEST_CLEAN_DB,
+                DatabaseHelper.VERSION_C, false, false, sProjectionHelper, null, listener,
+                MediaProvider.MIGRATION_LISTENER, null, false,
+                new TestDatabaseBackupAndRecovery(new TestConfigStore(),
+                        new VolumeCache(sIsolatedContext, new UserCache(sIsolatedContext))))) {
+            SQLiteDatabase db = helper.getWritableDatabaseForTest();
+
+            File testDir = new File(sIsolatedContext.getFilesDir(), "test_dir");
+            File testFile = new File(sIsolatedContext.getFilesDir(), "test_file.txt");
+
+            // Insert a folder
+            ContentValues folderValues = new ContentValues();
+            folderValues.put(FileColumns.DATA, testDir.getAbsolutePath());
+            folderValues.put(FileColumns.FORMAT, MtpConstants.FORMAT_ASSOCIATION);
+            folderValues.put(FileColumns.VOLUME_NAME, VOLUME_EXTERNAL_PRIMARY);
+            long folderId = db.insert(MediaStore.Files.TABLE, /* nullColumnHack= */ null,
+                    folderValues);
+            assertThat(folderId).isNotEqualTo(-1);
+
+            // Insert a file
+            ContentValues fileValues = new ContentValues();
+            fileValues.put(FileColumns.DATA, testFile.getAbsolutePath());
+            fileValues.put(FileColumns.FORMAT, MtpConstants.FORMAT_TEXT);
+            fileValues.put(FileColumns.VOLUME_NAME, VOLUME_EXTERNAL_PRIMARY);
+            long fileId = db.insert(MediaStore.Files.TABLE, /* nullColumnHack= */ null, fileValues);
+            assertThat(fileId).isNotEqualTo(-1);
+
+            // Delete them
+            db.delete(MediaStore.Files.TABLE, "_id=?", new String[]{String.valueOf(folderId)});
+            db.delete(MediaStore.Files.TABLE, "_id=?", new String[]{String.valueOf(fileId)});
+
+            // Verify callback received correct format
+            assertThat(deletedRows).hasSize(2);
+
+            FileRow folderRow = null;
+            FileRow fileRow = null;
+            for (FileRow row : deletedRows) {
+                if (row.getId() == folderId) {
+                    folderRow = row;
+                } else if (row.getId() == fileId) {
+                    fileRow = row;
+                }
+            }
+
+            assertThat(folderRow).isNotNull();
+            assertThat(folderRow.getFormat()).isEqualTo(MtpConstants.FORMAT_ASSOCIATION);
+
+            assertThat(fileRow).isNotNull();
+            assertThat(fileRow.getFormat()).isEqualTo(MtpConstants.FORMAT_TEXT);
         }
     }
 

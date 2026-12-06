@@ -32,6 +32,12 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MediaTest {
 
+    companion object {
+        private const val MIME_TYPE_JPEG = "image/jpeg"
+        private const val MIME_TYPE_MP4 = "video/mp4"
+        private const val MIME_TYPE_PNG = "image/png"
+    }
+
     private val SIZE_BYTES_DEFAULT = 1000L
     private val WIDTH_DEFAULT = 1000
     private val HEIGHT_DEFAULT = 1000
@@ -95,8 +101,8 @@ class MediaTest {
 
         val testImage2 =
             createImage(
-                pickerId = 987654321L // intentionally different as this field is ignored by equals
-            )
+                pickerId = 987654321L
+            ) // intentionally different as this field is ignored by equals
 
         assertWithMessage("Expected images to be equal").that(testImage).isEqualTo(testImage2)
     }
@@ -120,15 +126,23 @@ class MediaTest {
     }
 
     @Test
+    fun testImagesNotEqualDifferentUserIds() {
+
+        val testImage = createImage(userId = 0)
+
+        val testImage2 = createImage(userId = 10)
+
+        assertWithMessage("Expected images to not be equal")
+            .that(testImage)
+            .isNotEqualTo(testImage2)
+    }
+
+    @Test
     fun testVideoHashCodeIsPredictable() {
 
         val testVideo = createVideo()
 
-        val testVideo2 =
-            createVideo(
-                // Hashcode should not change with different timestamps
-                dateTakenMillisLong = 123456789L
-            )
+        val testVideo2 = createVideo(dateTakenMillisLong = 123456789L)
 
         assertWithMessage("Different hashCode received for same input")
             .that(testVideo.hashCode())
@@ -160,6 +174,18 @@ class MediaTest {
             createVideo(
                 pickerId = 987654321L // intentionally different as this field is ignored by equals
             )
+
+        assertWithMessage("Expected videos to not be equal")
+            .that(testVideo)
+            .isNotEqualTo(testVideo2)
+    }
+
+    @Test
+    fun testVideosNotEqualsDifferentUserIds() {
+
+        val testVideo = createVideo(userId = 0)
+
+        val testVideo2 = createVideo(userId = 10)
 
         assertWithMessage("Expected videos to not be equal")
             .that(testVideo)
@@ -261,10 +287,38 @@ class MediaTest {
         assertThat(image.disabledReason).isEqualTo(SelectionDisabledReason.MIME_TYPE_NOT_ALLOWED)
     }
 
+    @Test
+    fun testIsHeifOrHeicMimeType_nullMimeType_returnsFalse() {
+        assertThat(Media.isHeifOrHeicMimeType(null)).isFalse()
+    }
+
+    @Test
+    fun testIsHeifOrHeicMimeType_heifMimeType_returnsTrue() {
+        assertThat(Media.isHeifOrHeicMimeType(Media.MIME_TYPE_HEIF)).isTrue()
+    }
+
+    @Test
+    fun testIsHeifOrHeicMimeType_heicMimeType_returnsTrue() {
+        assertThat(Media.isHeifOrHeicMimeType(Media.MIME_TYPE_HEIC)).isTrue()
+    }
+
+    @Test
+    fun testIsHeifOrHeicMimeType_otherMimeType_returnsFalse() {
+        assertThat(Media.isHeifOrHeicMimeType(MIME_TYPE_JPEG)).isFalse()
+        assertThat(Media.isHeifOrHeicMimeType(MIME_TYPE_MP4)).isFalse()
+    }
+
+    @Test
+    fun testIsHeifOrHeicMimeType_caseInsensitive_returnsTrue() {
+        assertThat(Media.isHeifOrHeicMimeType(Media.MIME_TYPE_HEIF.uppercase())).isTrue()
+        assertThat(Media.isHeifOrHeicMimeType(Media.MIME_TYPE_HEIC.uppercase())).isTrue()
+    }
+
     private fun createImage(
         mediaId: String = "image_id",
         pickerId: Long = 123456789L,
         authority: String = "authority",
+        userId: Int = 1,
         mediaSource: MediaSource = MediaSource.LOCAL,
         mediaUri: Uri =
             Uri.EMPTY.buildUpon()
@@ -286,7 +340,7 @@ class MediaTest {
                 .build(),
         dateTakenMillisLong: Long = 987654321L,
         sizeInBytes: Long = SIZE_BYTES_DEFAULT,
-        mimeType: String = "image/png",
+        mimeType: String = MIME_TYPE_PNG,
         standardMimeTypeExtension: Int = 1,
         width: Int = WIDTH_DEFAULT,
         height: Int = HEIGHT_DEFAULT,
@@ -296,6 +350,7 @@ class MediaTest {
             mediaId = mediaId,
             pickerId = pickerId,
             authority = authority,
+            userId = userId,
             mediaSource = mediaSource,
             mediaUri = mediaUri,
             glideLoadableUri = glideLoadableUri,
@@ -313,6 +368,7 @@ class MediaTest {
         mediaId: String = "video_id",
         pickerId: Long = 123456789L,
         authority: String = "authority",
+        userId: Int = 1,
         mediaSource: MediaSource = MediaSource.LOCAL,
         mediaUri: Uri =
             Uri.EMPTY.buildUpon()
@@ -334,7 +390,7 @@ class MediaTest {
                 .build(),
         dateTakenMillisLong: Long = 987654321L,
         sizeInBytes: Long = SIZE_BYTES_DEFAULT,
-        mimeType: String = "video/mp4",
+        mimeType: String = MIME_TYPE_MP4,
         standardMimeTypeExtension: Int = 1,
         duration: Int = DURATION_DEFAULT.toMillis().toInt(),
         width: Int = WIDTH_DEFAULT,
@@ -345,6 +401,7 @@ class MediaTest {
             mediaId = mediaId,
             pickerId = pickerId,
             authority = authority,
+            userId = userId,
             mediaSource = mediaSource,
             mediaUri = mediaUri,
             glideLoadableUri = glideLoadableUri,

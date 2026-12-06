@@ -16,6 +16,11 @@
 
 package com.android.providers.media.appsearch;
 
+import static android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO;
+import static android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE;
+import static android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
+import static android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY;
+
 import static androidx.appsearch.app.AppSearchSchema.StringPropertyConfig.INDEXING_TYPE_EXACT_TERMS;
 import static androidx.appsearch.app.SearchSpec.RANKING_STRATEGY_RELEVANCE_SCORE;
 
@@ -24,6 +29,7 @@ import static com.android.providers.media.appsearch.AppSearchDbManager.LATEST_SC
 import static com.android.providers.media.appsearch.AppSearchDbManager.SHARED_PREFERENCE_NAME;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -59,9 +65,7 @@ import org.junit.runner.RunWith;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Collectors;
 
 @RunWith(AndroidJUnit4.class)
@@ -137,7 +141,8 @@ public class AppSearchDbManagerTest {
         assertEquals(1, results.size());
         GenericDocument initialDocument = results.get(0);
         assertEquals(100, initialDocument.getPropertyLong(MediaItem.PROPERTY_FILE_ID));
-        assertEquals(1, initialDocument.getPropertyLong(MediaItem.PROPERTY_MEDIA_TYPE));
+        assertEquals(MEDIA_TYPE_IMAGE,
+                initialDocument.getPropertyLong(MediaItem.PROPERTY_MEDIA_TYPE));
     }
 
     @Test
@@ -146,19 +151,20 @@ public class AppSearchDbManagerTest {
         MediaItem video = getVideoDocument();
         indexDocuments(image, video);
 
-        Map<Long, AppSearchDbManager.UpdateSpec> updatesByFileId = new HashMap<>();
+        List<MediaItem> updatesByFileId = new ArrayList<>();
 
-        Map<String, Object> imageUpdates = new HashMap<>();
-        imageUpdates.put(MediaItem.PROPERTY_LABELS_EXTRACTED, "new cat label");
-        updatesByFileId.put(image.getFileId(),
-                new AppSearchDbManager.UpdateSpec(imageUpdates));
+        MediaItem imageToUpdate = new MediaItem(image.getFileId());
+        imageToUpdate.setLabelsExtracted("new cat label");
+        updatesByFileId.add(imageToUpdate);
 
-        Map<String, Object> videoUpdates = new HashMap<>();
-        videoUpdates.put(MediaItem.PROPERTY_LOCATION_EXTRACTED, "new york");
-        updatesByFileId.put(video.getFileId(),
-                new AppSearchDbManager.UpdateSpec(videoUpdates));
+        MediaItem videoToUpdate = new MediaItem(video.getFileId());
+        videoToUpdate.setLocationExtracted("new york");
+        updatesByFileId.add(videoToUpdate);
 
-        mAppSearchDbManager.updateDocuments(updatesByFileId);
+        MediaItem newItem = createDocumentWithDifferentLabels("new", 1, 501L);
+        updatesByFileId.add(newItem);
+
+        mAppSearchDbManager.upsertDocuments(updatesByFileId, /* updateOnly */ true);
 
         SearchSpec searchSpec = new SearchSpec.Builder()
                 .addFilterNamespaces(AppSearchDbManager.NAMESPACE)
@@ -166,25 +172,34 @@ public class AppSearchDbManagerTest {
                 .setListFilterQueryLanguageEnabled(true)
                 .addFilterSchemas(MediaItem.SCHEMA_TYPE)
                 .build();
+
+        // Image is updated
         List<GenericDocument> imageResults;
         try (SearchResults searchResults = mAppSearchDbManager.searchDocuments(
                 MediaItem.PROPERTY_FILE_ID + " == " + image.getFileId(), searchSpec)) {
             imageResults = convertSearchResultsToDocuments(searchResults);
         }
         assertEquals(1, imageResults.size());
-        GenericDocument updatedImage = imageResults.get(0);
+        GenericDocument updatedImageDoc = imageResults.get(0);
         assertEquals("new cat label",
-                updatedImage.getPropertyString(MediaItem.PROPERTY_LABELS_EXTRACTED));
+                updatedImageDoc.getPropertyString(MediaItem.PROPERTY_LABELS_EXTRACTED));
 
+        // Video is updated
         List<GenericDocument> videoResults;
         try (SearchResults searchResults = mAppSearchDbManager.searchDocuments(
                 MediaItem.PROPERTY_FILE_ID + " == " + video.getFileId(), searchSpec)) {
             videoResults = convertSearchResultsToDocuments(searchResults);
         }
         assertEquals(1, videoResults.size());
-        GenericDocument updatedVideo = videoResults.get(0);
+        GenericDocument updatedVideoDoc = videoResults.get(0);
         assertEquals("new york",
-                updatedVideo.getPropertyString(MediaItem.PROPERTY_LOCATION_EXTRACTED));
+                updatedVideoDoc.getPropertyString(MediaItem.PROPERTY_LOCATION_EXTRACTED));
+
+        // New item is not added to AppSearchDb
+        try (SearchResults searchResults = mAppSearchDbManager.searchDocuments(
+                MediaItem.PROPERTY_FILE_ID + " == " + newItem.getFileId(), searchSpec)) {
+            assertTrue(searchResults.getNextPageAsync().get().isEmpty());
+        }
     }
 
     @Test
@@ -389,7 +404,7 @@ public class AppSearchDbManagerTest {
             fileId++;
         }
 
-        mAppSearchDbManager.insertDocuments(documents);
+        mAppSearchDbManager.upsertDocuments(documents, /* updateOnly */ false);
 
         SearchSpec searchSpec = new SearchSpec.Builder()
                 .addFilterNamespaces(AppSearchDbManager.NAMESPACE)
@@ -455,11 +470,45 @@ public class AppSearchDbManagerTest {
 
     }
 
+    @Test
+    public void testMediaDescriptionProperty() throws Exception {
+        MediaItem item = new MediaItem(200, MEDIA_TYPE_IMAGE, 10000, VOLUME_EXTERNAL_PRIMARY);
+        String description = "a beautiful sunset over the mountains";
+        item.setMediaDescription(description);
+        item.setLabelsExtracted("sunset");
+        mAppSearchDbManager.upsertDocuments(List.of(item), /* updateOnly */ false);
+
+        SearchSpec searchSpec = new SearchSpec.Builder()
+                .addFilterNamespaces(AppSearchDbManager.NAMESPACE)
+                .addFilterSchemas(MediaItem.SCHEMA_TYPE)
+                .build();
+
+        // Verify that searching for text in mediaDescription returns 0 results since it is not
+        // indexed
+        try (SearchResults searchResults = mAppSearchDbManager.searchDocuments(
+                "beautiful", searchSpec)) {
+            List<GenericDocument> results = convertSearchResultsToDocuments(searchResults);
+            assertEquals("Should not find document by non-indexed description", 0, results.size());
+        }
+
+        // Verify that the document is found by indexed fields
+        try (SearchResults searchResults = mAppSearchDbManager.searchDocuments(
+                "sunset", searchSpec)) {
+            List<GenericDocument> results = convertSearchResultsToDocuments(searchResults);
+            assertEquals(1, results.size());
+
+            // Verify that the mediaDescription is correctly retrieved from the document
+            GenericDocument fetchedDoc = results.get(0);
+            assertEquals(description,
+                    fetchedDoc.getPropertyString(MediaItem.PROPERTY_MEDIA_DESCRIPTION));
+        }
+    }
+
     private void indexDocuments(MediaItem image, MediaItem video) throws Exception {
         List<MediaItem> documents = new ArrayList<>();
         documents.add(image);
         documents.add(video);
-        mAppSearchDbManager.insertDocuments(documents);
+        mAppSearchDbManager.upsertDocuments(documents, /* updateOnly */ false);
     }
 
     private void verifyHybridSearch() throws Exception {
@@ -553,7 +602,7 @@ public class AppSearchDbManagerTest {
 
     @NonNull
     private MediaItem getImageDocument() {
-        MediaItem img = new MediaItem(100, 1, 10000, "external_primary");
+        MediaItem img = new MediaItem(100, MEDIA_TYPE_IMAGE, 10000, VOLUME_EXTERNAL_PRIMARY);
         img.setLabelsExtracted("cat basket kitten");
         img.setLocationExtracted("london");
         img.setMetadataExtracted("dog");
@@ -563,7 +612,7 @@ public class AppSearchDbManagerTest {
 
     @NonNull
     private MediaItem createDocumentWithDifferentLabels(String label, int repeat, long fileId) {
-        MediaItem img = new MediaItem(fileId, 1, 10000, "external_primary");
+        MediaItem img = new MediaItem(fileId, MEDIA_TYPE_IMAGE, 10000, VOLUME_EXTERNAL_PRIMARY);
         img.setMetadataExtracted("foo ".repeat(repeat) + label);
         img.setEmbeddings(Collections.singletonList(getEmbeddingForText("bar")));
         img.setLabelsExtracted("foo");
@@ -573,7 +622,7 @@ public class AppSearchDbManagerTest {
 
     @NonNull
     private MediaItem getVideoDocument() {
-        MediaItem video = new MediaItem(101, 2, 20000, "external_primary");
+        MediaItem video = new MediaItem(101, MEDIA_TYPE_VIDEO, 20000, VOLUME_EXTERNAL_PRIMARY);
         video.setLabelsExtracted("house");
         video.setLocationExtracted("bengaluru");
         video.setMetadataExtracted("dog bark puppy");
@@ -593,6 +642,99 @@ public class AppSearchDbManagerTest {
             vector[0] = -1.0f; vector[1] = -1.0f;
         }
         return new EmbeddingVector(vector, MODEL_SIG);
+    }
+
+    @Test
+    public void testGetModelSignatureForEmbeddings() throws Exception {
+        MediaItem image = getImageDocument();
+        MediaItem video = getVideoDocument();
+        indexDocuments(image, video);
+
+        // Test with matching media type
+        assertEquals(MODEL_SIG, mAppSearchDbManager.getModelSignatureForEmbeddings(
+                List.of(MEDIA_TYPE_IMAGE)).get());
+        assertEquals(MODEL_SIG, mAppSearchDbManager.getModelSignatureForEmbeddings(
+                List.of(MEDIA_TYPE_VIDEO)).get());
+        assertEquals(MODEL_SIG, mAppSearchDbManager.getModelSignatureForEmbeddings(
+                List.of(MEDIA_TYPE_IMAGE, MEDIA_TYPE_VIDEO)).get());
+
+        // Test with media type that has no documents
+        assertTrue(mAppSearchDbManager.getModelSignatureForEmbeddings(
+                List.of(MEDIA_TYPE_AUDIO)).isEmpty());
+
+        // Test with empty target list
+        assertTrue(mAppSearchDbManager.getModelSignatureForEmbeddings(
+                Collections.emptyList()).isEmpty());
+
+        // Test with document having no embeddings
+        MediaItem audioNoEmbedding = new MediaItem(103, MEDIA_TYPE_AUDIO, 30000,
+                VOLUME_EXTERNAL_PRIMARY);
+        mAppSearchDbManager.upsertDocuments(List.of(audioNoEmbedding), /* updateOnly */ false);
+        assertTrue(mAppSearchDbManager.getModelSignatureForEmbeddings(
+                List.of(MEDIA_TYPE_AUDIO)).isEmpty());
+    }
+
+    @Test
+    public void testInsertDocuments_mergesMissingFields() throws Exception {
+        // Initial indexing: Create a document with all fields populated
+        long fileId = 1001L;
+        MediaItem initialItem = new MediaItem(fileId, MEDIA_TYPE_IMAGE, 10000,
+                VOLUME_EXTERNAL_PRIMARY);
+        initialItem.setMetadataExtracted("metadata_v1");
+        initialItem.setLocationExtracted("location_v1");
+        initialItem.setLabelsExtracted("labels_v1");
+        EmbeddingVector embedding = getEmbeddingForText("dog");
+        initialItem.setEmbeddings(List.of(embedding));
+
+        mAppSearchDbManager.upsertDocuments(List.of(initialItem), /* updateOnly */ false);
+
+        // Prepare partially complete item for update: Only metadataExtracted is provided.
+        MediaItem partialItem = new MediaItem(fileId, MEDIA_TYPE_IMAGE, 10000,
+                VOLUME_EXTERNAL_PRIMARY);
+        partialItem.setMetadataExtracted("metadata_v2");
+
+        mAppSearchDbManager.upsertDocuments(List.of(partialItem), /* updateOnly */ false);
+
+        // Retrieve the document and check fields
+        List<GenericDocument> docs = mAppSearchDbManager.getDocumentsByFileIds(List.of(fileId));
+        assertEquals(1, docs.size());
+        GenericDocument doc = docs.get(0);
+
+        assertEquals("metadata_v2", doc.getPropertyString(MediaItem.PROPERTY_METADATA_EXTRACTED));
+        assertEquals("location_v1", doc.getPropertyString(MediaItem.PROPERTY_LOCATION_EXTRACTED));
+        assertEquals("labels_v1", doc.getPropertyString(MediaItem.PROPERTY_LABELS_EXTRACTED));
+        androidx.appsearch.app.EmbeddingVector[] vectors = doc.getPropertyEmbeddingArray(
+                MediaItem.PROPERTY_EMBEDDINGS);
+        assertEquals(1, vectors.length);
+        assertEquals(MODEL_SIG, vectors[0].getModelSignature());
+    }
+
+    @Test
+    public void testGetDocumentsByFileIds_withProjectedProperties() throws Exception {
+        // Setup: Insert a document with multiple fields populated
+        MediaItem image = getImageDocument();
+        mAppSearchDbManager.upsertDocuments(List.of(image), /* updateOnly */ false);
+
+        // Action: Retrieve the document with specific projected properties
+        List<String> projectedProperties = List.of(
+                MediaItem.PROPERTY_FILE_ID,
+                MediaItem.PROPERTY_LABELS_EXTRACTED);
+        List<GenericDocument> docs = mAppSearchDbManager.getDocumentsByFileIds(
+                List.of(image.getFileId()), projectedProperties);
+
+        // Verify: Only the projected properties (and implicit ones) are returned
+        assertEquals(1, docs.size());
+        GenericDocument doc = docs.get(0);
+
+        assertEquals(image.getFileId(), doc.getPropertyLong(MediaItem.PROPERTY_FILE_ID));
+        assertEquals(
+                image.getLabelsExtracted(),
+                doc.getPropertyString(MediaItem.PROPERTY_LABELS_EXTRACTED));
+
+        // Non-projected properties should be null or default
+        assertNull(doc.getPropertyString(MediaItem.PROPERTY_LOCATION_EXTRACTED));
+        assertNull(doc.getPropertyString(MediaItem.PROPERTY_METADATA_EXTRACTED));
+        assertNull(doc.getPropertyEmbeddingArray(MediaItem.PROPERTY_EMBEDDINGS));
     }
 
     private void deleteAllDocuments() throws Exception {

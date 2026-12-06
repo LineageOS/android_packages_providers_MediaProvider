@@ -203,6 +203,7 @@ abstract class PhotopickerFeatureBaseTest {
             mediaId = mediaId,
             pickerId = pickerId,
             authority = "a",
+            userId = 1,
             mediaSource = MediaSource.LOCAL,
             mediaUri = Uri.parse("content://media/picker/a/$mediaId"),
             glideLoadableUri = Uri.parse("content://a/$mediaId"),
@@ -221,8 +222,11 @@ abstract class PhotopickerFeatureBaseTest {
         composeTestRule: ComposeContentTestRule,
     ) {
         composeTestRule.waitUntil(timeoutMillis = 5000) {
-            composeTestRule.onAllNodes(hasText(expectedMessage)).fetchSemanticsNodes().size == 1
+            composeTestRule
+                .onAllNodes(hasText(expectedMessage), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .size == 1
         }
-        composeTestRule.onNode(hasText(expectedMessage)).assertIsDisplayed()
+        composeTestRule.onNode(hasText(expectedMessage), useUnmergedTree = true).assertIsDisplayed()
     }
 }

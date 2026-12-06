@@ -21,21 +21,30 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.UserManager
+import android.platform.test.annotations.DisableFlags
+import android.platform.test.annotations.EnableFlags
+import android.platform.test.flag.junit.CheckFlagsRule
+import android.platform.test.flag.junit.DeviceFlagsValueProvider
+import android.platform.test.flag.junit.SetFlagsRule
 import android.provider.MediaStore
 import android.test.mock.MockContentResolver
+import android.widget.photopicker.EmbeddedPhotoPickerUiCustomizationParams
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.test.filters.SdkSuppress
 import com.android.photopicker.R
 import com.android.photopicker.core.ActivityModule
 import com.android.photopicker.core.ApplicationModule
@@ -69,6 +78,7 @@ import com.android.photopicker.features.simpleuifeature.SimpleUiFeature
 import com.android.photopicker.inject.PhotopickerTestModule
 import com.android.photopicker.tests.HiltTestActivity
 import com.android.photopicker.util.test.whenever
+import com.android.providers.media.flags.Flags
 import com.google.common.truth.Truth.assertWithMessage
 import dagger.Lazy
 import dagger.Module
@@ -108,6 +118,9 @@ class SelectionBarFeatureTest : PhotopickerFeatureBaseTest() {
     @get:Rule(order = 1)
     val composeTestRule = createAndroidComposeRule(activityClass = HiltTestActivity::class.java)
     @get:Rule(order = 2) val glideRule = GlideTestRule()
+    @get:Rule(order = 3) var setFlagsRule = SetFlagsRule()
+    @get:Rule(order = 4)
+    val checkFlagsRule: CheckFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
 
     /* Setup dependencies for the UninstallModules for the test class. */
     @Module @InstallIn(SingletonComponent::class) class TestModule : PhotopickerTestModule()
@@ -140,6 +153,7 @@ class SelectionBarFeatureTest : PhotopickerFeatureBaseTest() {
             mediaId = "1",
             pickerId = 1L,
             authority = "a",
+            userId = 1,
             mediaSource = MediaSource.LOCAL,
             mediaUri =
                 Uri.EMPTY.buildUpon()
@@ -265,6 +279,80 @@ class SelectionBarFeatureTest : PhotopickerFeatureBaseTest() {
             )
         assertWithMessage("SelectionBarFeature not always enabled for EMBEDDED mode")
             .that(SelectionBarFeature.Registration.isEnabled(configTwo))
+            .isEqualTo(true)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    fun testSelectionBarIsDisabledInEmbeddedExpandedMode_whenDisabledByApp() {
+        val configOne =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                selectionLimit(1)
+                sessionId(sessionId)
+                embeddedUiCustomizationParams(
+                    EmbeddedPhotoPickerUiCustomizationParams.Builder()
+                        .setSelectionBarVisibleInExpandedMode(true)
+                        .build()
+                )
+            }
+        assertWithMessage("SelectionBarFeature is not enabled for EMBEDDED mode")
+            .that(SelectionBarFeature.Registration.isEnabled(configOne))
+            .isEqualTo(true)
+
+        val configTwo: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                selectionLimit(1)
+                sessionId(sessionId)
+                embeddedUiCustomizationParams(
+                    EmbeddedPhotoPickerUiCustomizationParams.Builder()
+                        .setSelectionBarVisibleInExpandedMode(false)
+                        .build()
+                )
+            }
+        assertWithMessage("SelectionBarFeature is not disabled in EMBEDDED mode")
+            .that(SelectionBarFeature.Registration.isEnabled(configTwo))
+            .isEqualTo(false)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @DisableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    fun testSelectionBarIsEnabledInEmbeddedExpandedMode_whenV2FlagsDisabled() {
+        val config =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                selectionLimit(1)
+                sessionId(sessionId)
+                embeddedUiCustomizationParams(
+                    EmbeddedPhotoPickerUiCustomizationParams.Builder()
+                        .setSelectionBarVisibleInExpandedMode(false) // Attempt to disable
+                        .build()
+                )
+            }
+        assertWithMessage("SelectionBarFeature should be enabled when V2 flag is off")
+            .that(SelectionBarFeature.Registration.isEnabled(config))
+            .isEqualTo(true)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    fun testSelectionBarIsEnabledInEmbeddedExpandedMode_whenCustomizationParamsNull() {
+        // Verifies correct behavior for valid input where customization params are omitted.
+        // In this scenario, the selection bar should default to being enabled.
+        val config =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                selectionLimit(1)
+                sessionId(sessionId)
+                // embeddedUiCustomizationParams is null by default
+            }
+
+        assertWithMessage("SelectionBarFeature should be enabled when customization params are null")
+            .that(SelectionBarFeature.Registration.isEnabled(config))
             .isEqualTo(true)
     }
 
@@ -491,4 +579,63 @@ class SelectionBarFeatureTest : PhotopickerFeatureBaseTest() {
                 .isEmpty()
         }
     }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA)
+    fun testSelectionBar_whenLocationButtonExpanded_hidesActionsAndDisablesClear() =
+        testScope.runTest {
+            val config = TestPhotopickerConfiguration.build { action("TEST_ACTION") }
+
+            // Pass expansion state as true down to SelectionBar
+            val params =
+                object :
+                    LocationParams.WithClickAction,
+                    LocationParams.WithLocationButtonExpansionState {
+                    override fun onClick() {}
+
+                    override val isLocationButtonExpanded = true
+                }
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(
+                    LocalFeatureManager provides featureManager.get(),
+                    LocalSelection provides selection.get(),
+                    LocalEvents provides events.get(),
+                    LocalNavController provides createNavController(),
+                    LocalPhotopickerConfiguration provides config,
+                ) {
+                    PhotopickerTheme(isDarkTheme = false, config = config) {
+                        SelectionBar(
+                            modifier = Modifier.testTag(TEST_TAG_SELECTION_BAR),
+                            params = params,
+                        )
+                    }
+                }
+            }
+
+            // Add media so the selection bar renders visible
+            selection.get().add(MEDIA_ITEM)
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            val clearDesc =
+                getTestableContext()
+                    .resources
+                    .getString(R.string.photopicker_clear_selection_button_description)
+            val doneLabel =
+                getTestableContext().resources.getString(R.string.photopicker_done_button_label)
+
+            // The Selection Bar container should still exist and be visible
+            composeTestRule.onNode(hasTestTag(TEST_TAG_SELECTION_BAR)).assertIsDisplayed()
+
+            // The Clear All 'X' button should be composed, but gracefully DISABLED to prevent
+            // interaction
+            composeTestRule
+                .onNode(hasContentDescription(clearDesc))
+                .assertExists()
+                .assertIsNotEnabled()
+
+            // The Done button and Secondary Actions should NOT exist in the hierarchy at all
+            composeTestRule.onNode(hasText(doneLabel)).assertDoesNotExist()
+        }
 }

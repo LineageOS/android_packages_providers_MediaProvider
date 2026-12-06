@@ -28,6 +28,7 @@ import android.os.Bundle
 import android.os.Parcel
 import android.os.UserHandle
 import android.os.UserManager
+import android.platform.test.annotations.RequiresFlagsDisabled
 import android.platform.test.annotations.RequiresFlagsEnabled
 import android.platform.test.flag.junit.CheckFlagsRule
 import android.platform.test.flag.junit.DeviceFlagsValueProvider
@@ -67,7 +68,6 @@ import com.android.photopicker.core.configuration.provideTestConfigurationFlow
 import com.android.photopicker.core.events.Events
 import com.android.photopicker.core.events.generatePickerSessionId
 import com.android.photopicker.core.features.FeatureManager
-import com.android.photopicker.core.features.FeatureRegistration
 import com.android.photopicker.core.selection.GrantsAwareSelectionImpl
 import com.android.photopicker.core.selection.SelectionImpl
 import com.android.photopicker.core.user.UserMonitor
@@ -89,7 +89,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Rule
@@ -142,6 +144,7 @@ class PreviewViewModelTest {
             mediaId = "id",
             pickerId = 1000L,
             authority = "a",
+            userId = 1,
             mediaSource = MediaSource.LOCAL,
             mediaUri =
                 Uri.EMPTY.buildUpon()
@@ -174,6 +177,7 @@ class PreviewViewModelTest {
             mediaId = "id2",
             pickerId = 1000L,
             authority = "a",
+            userId = 1,
             mediaSource = MediaSource.LOCAL,
             mediaUri =
                 Uri.EMPTY.buildUpon()
@@ -207,6 +211,7 @@ class PreviewViewModelTest {
             mediaId = "video_id",
             pickerId = 987654321L,
             authority = MockContentProviderWrapper.AUTHORITY,
+            userId = 1,
             mediaSource = MediaSource.LOCAL,
             mediaUri =
                 Uri.EMPTY.buildUpon()
@@ -300,7 +305,7 @@ class PreviewViewModelTest {
                     configurationManager.configuration,
                     this.backgroundScope,
                     TestPrefetchDataService(),
-                    emptySet<FeatureRegistration>(),
+                    registeredFeatures = setOf(PreviewFeature.Registration),
                 )
             val events =
                 Events(
@@ -336,7 +341,7 @@ class PreviewViewModelTest {
                 .isEqualTo(0)
 
             // Toggle the item into the selection
-            viewModel.toggleInSelection(TEST_MEDIA_IMAGE, {})
+            viewModel.toggleInSelection(TEST_MEDIA_IMAGE)
 
             // Wait for selection update.
             advanceTimeBy(100)
@@ -346,7 +351,7 @@ class PreviewViewModelTest {
                 .contains(TEST_MEDIA_IMAGE)
 
             // Toggle the item out of the selection
-            viewModel.toggleInSelection(TEST_MEDIA_IMAGE, {})
+            viewModel.toggleInSelection(TEST_MEDIA_IMAGE)
 
             advanceTimeBy(100)
 
@@ -373,7 +378,7 @@ class PreviewViewModelTest {
                     configurationManager.configuration,
                     this.backgroundScope,
                     TestPrefetchDataService(),
-                    emptySet<FeatureRegistration>(),
+                    registeredFeatures = setOf(PreviewFeature.Registration),
                 )
             val events =
                 Events(
@@ -417,7 +422,7 @@ class PreviewViewModelTest {
                 .isEqualTo(0)
 
             // Toggle the item into the selection
-            viewModel.toggleInSelection(setOf(TEST_MEDIA_IMAGE, TEST_MEDIA_VIDEO), {})
+            viewModel.toggleInSelection(setOf(TEST_MEDIA_IMAGE, TEST_MEDIA_VIDEO))
 
             // Wait for selection update.
             advanceTimeBy(100)
@@ -427,7 +432,7 @@ class PreviewViewModelTest {
                 .containsExactly(TEST_MEDIA_IMAGE, TEST_MEDIA_VIDEO)
 
             // Toggle the item out of the selection
-            viewModel.toggleInSelection(setOf(TEST_MEDIA_IMAGE, TEST_MEDIA_VIDEO), {})
+            viewModel.toggleInSelection(setOf(TEST_MEDIA_IMAGE, TEST_MEDIA_VIDEO))
 
             advanceTimeBy(100)
 
@@ -462,7 +467,7 @@ class PreviewViewModelTest {
                     configurationManager.configuration,
                     this.backgroundScope,
                     TestPrefetchDataService(),
-                    emptySet<FeatureRegistration>(),
+                    registeredFeatures = setOf(PreviewFeature.Registration),
                 )
             val events =
                 Events(
@@ -522,7 +527,7 @@ class PreviewViewModelTest {
                     configurationManager.configuration,
                     this.backgroundScope,
                     TestPrefetchDataService(),
-                    emptySet<FeatureRegistration>(),
+                    registeredFeatures = setOf(PreviewFeature.Registration),
                 )
             val events =
                 Events(
@@ -592,7 +597,7 @@ class PreviewViewModelTest {
                     configurationManager.configuration,
                     this.backgroundScope,
                     TestPrefetchDataService(),
-                    emptySet<FeatureRegistration>(),
+                    registeredFeatures = setOf(PreviewFeature.Registration),
                 )
             val events =
                 Events(
@@ -667,7 +672,7 @@ class PreviewViewModelTest {
                     configurationManager.configuration,
                     this.backgroundScope,
                     TestPrefetchDataService(),
-                    emptySet<FeatureRegistration>(),
+                    registeredFeatures = setOf(PreviewFeature.Registration),
                 )
             val events =
                 Events(
@@ -795,7 +800,7 @@ class PreviewViewModelTest {
                     configurationManager.configuration,
                     this.backgroundScope,
                     TestPrefetchDataService(),
-                    emptySet<FeatureRegistration>(),
+                    registeredFeatures = setOf(PreviewFeature.Registration),
                 )
             val events =
                 Events(
@@ -918,7 +923,7 @@ class PreviewViewModelTest {
                     configurationManager.configuration,
                     this.backgroundScope,
                     TestPrefetchDataService(),
-                    emptySet<FeatureRegistration>(),
+                    registeredFeatures = setOf(PreviewFeature.Registration),
                 )
             val events =
                 Events(
@@ -1118,6 +1123,119 @@ class PreviewViewModelTest {
         }
     }
 
+    @Test
+    fun testCurrentMedia_defaultIsNullAndUpdates() {
+        runTest {
+            val viewModel = createPreviewViewModel()
+
+            // 1. Default state is null
+            assertWithMessage("Default currentMedia should be null")
+                .that(viewModel.currentMedia.value)
+                .isNull()
+
+            // 2. Update to a media item
+            viewModel.setCurrentMedia(TEST_MEDIA_IMAGE)
+            assertWithMessage("currentMedia should update to TEST_MEDIA_IMAGE")
+                .that(viewModel.currentMedia.value)
+                .isEqualTo(TEST_MEDIA_IMAGE)
+
+            // 3. Reset back to null
+            viewModel.setCurrentMedia(null)
+            assertWithMessage("currentMedia should reset to null")
+                .that(viewModel.currentMedia.value)
+                .isNull()
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_PHOTOPICKER_HEIF_IMAGE_TRANSCODING)
+    fun testImagesToTranscode_defaultIsEmptyAndToggles() {
+        runTest {
+            val viewModel = createPreviewViewModel()
+
+            // 1. Assert default state is empty
+            assertImageTranscodingIsEmpty(viewModel)
+
+            // 2. Toggle on and assert it is added
+            toggleAndAssertImageTranscoding(viewModel, TEST_MEDIA_IMAGE, expected = true)
+
+            // 3. Toggle off and assert it is removed
+            toggleAndAssertImageTranscoding(viewModel, TEST_MEDIA_IMAGE, expected = false)
+        }
+    }
+
+    @Test
+    @RequiresFlagsDisabled(Flags.FLAG_ENABLE_PHOTOPICKER_HEIF_IMAGE_TRANSCODING)
+    fun testImagesToTranscode_whenFlagDisabled_doesNotToggle() {
+        runTest {
+            val viewModel = createPreviewViewModel()
+
+            // 1. Assert default state is empty
+            assertImageTranscodingIsEmpty(viewModel)
+
+            // 2. Try to toggle format and assert it is NOT added (remains empty!)
+            toggleAndAssertImageTranscoding(viewModel, TEST_MEDIA_IMAGE, expected = false)
+        }
+    }
+
+    /**
+     * Helper method to construct and initialize a [PreviewViewModel] instance with mocked or
+     * test-configured dependencies for test runs.
+     *
+     * @param initialSelection The items to include in the initial selection.
+     * @param selection The [SelectionImpl] instance to manage selection state (defaults to a
+     *   standard test selection).
+     * @param configurationManager The [ConfigurationManager] instance to supply configuration
+     *   state.
+     * @return A fully constructed [PreviewViewModel] instance.
+     */
+    private fun TestScope.createPreviewViewModel(
+        initialSelection: Set<Media>? = setOf(TEST_MEDIA_IMAGE),
+        selection: SelectionImpl<Media> =
+            SelectionImpl(
+                scope = this.backgroundScope,
+                configuration = provideTestConfigurationFlow(scope = this.backgroundScope),
+                initialSelection = initialSelection,
+                preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
+            ),
+        configurationManager: ConfigurationManager =
+            ConfigurationManager(
+                runtimeEnv = PhotopickerRuntimeEnv.ACTIVITY,
+                scope = this.backgroundScope,
+                dispatcher = StandardTestDispatcher(this.testScheduler),
+                deviceConfigProxy,
+                generatePickerSessionId(),
+            ),
+    ): PreviewViewModel {
+        val featureManager =
+            FeatureManager(
+                configurationManager.configuration,
+                this.backgroundScope,
+                TestPrefetchDataService(),
+                registeredFeatures = setOf(PreviewFeature.Registration),
+            )
+        val events =
+            Events(
+                scope = this.backgroundScope,
+                provideTestConfigurationFlow(scope = this.backgroundScope),
+                featureManager,
+            )
+        return PreviewViewModel(
+            this.backgroundScope,
+            selection,
+            UserMonitor(
+                mockContext,
+                provideTestConfigurationFlow(scope = this.backgroundScope),
+                this.backgroundScope,
+                StandardTestDispatcher(this.testScheduler),
+                USER_HANDLE_PRIMARY,
+            ),
+            dataService = TestDataServiceImpl(),
+            events,
+            configurationManager,
+        )
+    }
+
     /**
      * Uses the correct version of [getParcelable] based on platform sdk.
      *
@@ -1151,5 +1269,43 @@ class PreviewViewModelTest {
             )
         viewModelProvider.get(this@callOnCleared::class.java)
         viewModelStore.clear() // To call clear() in ViewModel
+    }
+
+    /**
+     * Asserts that the transcoding preference set in the View Model is empty.
+     *
+     * @param viewModel The [PreviewViewModel] instance to verify.
+     */
+    private fun assertImageTranscodingIsEmpty(viewModel: PreviewViewModel) {
+        assertWithMessage("imagesToTranscode should be empty")
+            .that(viewModel.imagesToTranscode.value)
+            .isEmpty()
+    }
+
+    /**
+     * Toggles the transcoding preference for the given media item in the View Model and asserts
+     * whether it was successfully added to or removed from the transcoding set.
+     *
+     * @param viewModel The [PreviewViewModel] instance to test.
+     * @param media The [Media] to toggle.
+     * @param expected True if the media is expected to be present in the transcoding set, false
+     *   otherwise.
+     */
+    private fun TestScope.toggleAndAssertImageTranscoding(
+        viewModel: PreviewViewModel,
+        media: Media,
+        expected: Boolean,
+    ) {
+        viewModel.toggleImageTranscoding(media)
+        runCurrent()
+        if (expected) {
+            assertWithMessage("Media should be added to imagesToTranscode")
+                .that(viewModel.imagesToTranscode.value)
+                .containsExactly(media)
+        } else {
+            assertWithMessage("Media should be removed from imagesToTranscode")
+                .that(viewModel.imagesToTranscode.value)
+                .isEmpty()
+        }
     }
 }

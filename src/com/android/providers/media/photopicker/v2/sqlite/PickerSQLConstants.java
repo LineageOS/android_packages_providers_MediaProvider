@@ -24,17 +24,25 @@ import static com.android.providers.media.photopicker.data.PickerDbFacade.KEY_ID
 import static com.android.providers.media.photopicker.data.PickerDbFacade.KEY_MIME_TYPE;
 import static com.android.providers.media.photopicker.data.PickerDbFacade.KEY_SIZE_BYTES;
 import static com.android.providers.media.photopicker.data.PickerDbFacade.KEY_STANDARD_MIME_TYPE_EXTENSION;
+import static com.android.providers.media.photopicker.v2.model.MediaGroup.ALBUM;
+import static com.android.providers.media.photopicker.v2.model.MediaGroup.CATEGORY;
 
 import static java.util.Objects.requireNonNull;
 
 import android.provider.CloudMediaProviderContract;
+import android.provider.CloudMediaProviderContract.AlbumColumns;
+import android.util.Pair;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
+import com.android.providers.media.photopicker.v2.model.MediaGroup;
+
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Helper class that keeps track of Picker related Constants.
@@ -46,6 +54,58 @@ public class PickerSQLConstants {
     public static String EXTRA_SEARCH_PROVIDER_AUTHORITIES = "search_provider_authorities";
     static final String COUNT_COLUMN = "Count";
     public static final String ROW_NUM_ALIAS = "row_num";
+    public static final String PREDEFINED_SORT_ORDER_COLUMN = "predefined_sort_order";
+
+    // Pinned albums and categories have a predefined order that they should be displayed in.
+    public static final List<Pair<MediaGroup, String>> PINNED_CATEGORIES_AND_ALBUMS_ORDER = List.of(
+            new Pair<>(ALBUM, AlbumColumns.ALBUM_ID_FAVORITES),
+            new Pair<>(ALBUM, AlbumColumns.ALBUM_ID_CAMERA),
+            new Pair<>(CATEGORY, CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_PEOPLE_AND_PETS),
+            new Pair<>(CATEGORY, CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_DEVICE_FOLDERS),
+            new Pair<>(CATEGORY, CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_USER_ALBUMS),
+            new Pair<>(CATEGORY, CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_APP_FOLDERS),
+            new Pair<>(ALBUM, AlbumColumns.ALBUM_ID_DOWNLOADS),
+            new Pair<>(ALBUM, AlbumColumns.ALBUM_ID_SCREENSHOTS),
+            new Pair<>(ALBUM, AlbumColumns.ALBUM_ID_VIDEOS),
+            new Pair<>(CATEGORY, CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_SD_CARD)
+    );
+
+    // Set of people and pets cloud categories.
+    public static final Set<String> CLOUD_PEOPLE_CATEGORY = Set.of(
+            CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_PEOPLE_AND_PETS
+    );
+
+    // Set of known cloud categories.
+    public static final Set<String> CLOUD_CATEGORIES = Set.of(
+            CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_PEOPLE_AND_PETS,
+            CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_USER_ALBUMS
+    );
+
+    // Set of known local categories.
+    public static final Set<String> LOCAL_CATEGORIES = Set.of(
+            CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_DEVICE_FOLDERS,
+            CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_APP_FOLDERS
+    );
+
+    // Set of known local categories if SD card flag is enabled.
+    public static final Set<String> LOCAL_CATEGORIES_WITH_SD_CARD = Set.of(
+            CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_DEVICE_FOLDERS,
+            CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_APP_FOLDERS,
+            CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_SD_CARD
+    );
+
+    /**
+     * Resolves the predefined sort order for the given media group type and ID.
+     */
+    public static int getPredefinedSortOrder(@NonNull MediaGroup mediaGroup, @NonNull String id) {
+        Objects.requireNonNull(mediaGroup);
+        Objects.requireNonNull(id);
+        int index = PINNED_CATEGORIES_AND_ALBUMS_ORDER.indexOf(new Pair<>(mediaGroup, id));
+        if (index != -1) {
+            return index;
+        }
+        return Integer.MAX_VALUE;
+    }
 
     /**
      * An enum that holds the table names in Picker DB
@@ -58,7 +118,9 @@ public class PickerSQLConstants {
         SEARCH_HISTORY,
         SEARCH_SUGGESTION,
         MEDIA_SETS,
-        MEDIA_IN_MEDIA_SETS
+        MEDIA_IN_MEDIA_SETS,
+        CATEGORIES,
+        ALBUMS
     }
 
     /**
@@ -409,4 +471,150 @@ public class PickerSQLConstants {
             return mColumnName;
         }
     }
+
+    /**
+     * An enum that holds the column names for the categories cache table.
+     */
+    public enum CategoriesTableColumns {
+        PICKER_ID("_id"),
+        CATEGORY_ID("category_id"),
+        DISPLAY_NAME("display_name"),
+        CATEGORY_TYPE("category_type"),
+        COVER_ID1("cover_id1"),
+        COVER_ID2("cover_id2"),
+        COVER_ID3("cover_id3"),
+        COVER_ID4("cover_id4"),
+        AUTHORITY("authority"),
+        MIME_TYPE_FILTER("mime_type_filter"),
+        PREDEFINED_SORT_ORDER(PREDEFINED_SORT_ORDER_COLUMN);
+
+        private final String mColumnName;
+
+        CategoriesTableColumns(@NonNull String columnName) {
+            Objects.requireNonNull(columnName);
+            mColumnName = columnName;
+        }
+
+        public String getColumnName() {
+            return mColumnName;
+        }
+    }
+
+    public static final List<CategoriesTableColumns> CATEGORIES_COVER_ID_COLUMNS = List.of(
+            CategoriesTableColumns.COVER_ID1,
+            CategoriesTableColumns.COVER_ID2,
+            CategoriesTableColumns.COVER_ID3,
+            CategoriesTableColumns.COVER_ID4
+    );
+
+    /**
+     * An enum that holds the column names for the albums cache table.
+     */
+    public enum AlbumsTableColumns {
+        PICKER_ID("_id"),
+        ALBUM_ID("album_id"),
+        DISPLAY_NAME("display_name"),
+        DATE_TAKEN_MS(KEY_DATE_TAKEN_MS),
+        COVER_ID("cover_id"),
+        MEDIA_COUNT("media_count"),
+        AUTHORITY("authority"),
+        MIME_TYPE_FILTER("mime_type_filter"),
+        PREDEFINED_SORT_ORDER(PREDEFINED_SORT_ORDER_COLUMN);
+
+        private final String mColumnName;
+
+        AlbumsTableColumns(@NonNull String columnName) {
+            Objects.requireNonNull(columnName);
+            mColumnName = columnName;
+        }
+
+        public String getColumnName() {
+            return mColumnName;
+        }
+    }
+
+    // The group type bit is packed into the 32nd bit of the picker_id (0 for CATEGORY, 1 for ALBUM)
+    // to prevent picker_id collisions between categories and albums in the merged UNION cursor.
+    // This bit-packing approach assumes the underlying _id column won't exceed 31 bits, which is
+    // a safe assumption for a local cache table.
+    public static final long CATEGORY_PICKER_ID_PREFIX = 0L;
+    public static final long ALBUM_PICKER_ID_PREFIX = 1L << 31;
+
+    public static final String[] CATEGORIES_AND_ALBUMS_INTERNAL_PROJECTION = new String[] {
+            MediaGroupResponseColumns.MEDIA_GROUP.getColumnName(),
+            MediaGroupResponseColumns.GROUP_ID.getColumnName(),
+            MediaGroupResponseColumns.PICKER_ID.getColumnName(),
+            MediaGroupResponseColumns.DISPLAY_NAME.getColumnName(),
+            MediaGroupResponseColumns.AUTHORITY.getColumnName(),
+            CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID1,
+            CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID2,
+            CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID3,
+            CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID4,
+            MediaGroupResponseColumns.CATEGORY_TYPE.getColumnName(),
+            MediaGroupResponseColumns.IS_LEAF_CATEGORY.getColumnName()
+    };
+
+    /**
+     * Helper to return the projection array for querying categories from cache database.
+     */
+    @NonNull
+    public static String[] getCategoriesCacheInternalProjection() {
+        final String authorityColumn = CategoriesTableColumns.AUTHORITY.getColumnName();
+        return new String[]{
+                "'" + MediaGroup.CATEGORY.name() + "' AS "
+                        + MediaGroupResponseColumns.MEDIA_GROUP.getColumnName(),
+                CategoriesTableColumns.CATEGORY_ID.getColumnName() + " AS "
+                        + MediaGroupResponseColumns.GROUP_ID.getColumnName(),
+                "((" + CATEGORY_PICKER_ID_PREFIX + ") | "
+                        + CategoriesTableColumns.PICKER_ID.getColumnName() + ") AS "
+                        + MediaGroupResponseColumns.PICKER_ID.getColumnName(),
+                CategoriesTableColumns.DISPLAY_NAME.getColumnName() + " AS "
+                        + MediaGroupResponseColumns.DISPLAY_NAME.getColumnName(),
+                authorityColumn + " AS " + MediaGroupResponseColumns.AUTHORITY.getColumnName(),
+                CategoriesTableColumns.COVER_ID1.getColumnName() + " AS "
+                        + CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID1,
+                CategoriesTableColumns.COVER_ID2.getColumnName() + " AS "
+                        + CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID2,
+                CategoriesTableColumns.COVER_ID3.getColumnName() + " AS "
+                        + CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID3,
+                CategoriesTableColumns.COVER_ID4.getColumnName() + " AS "
+                        + CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID4,
+                CategoriesTableColumns.CATEGORY_TYPE.getColumnName() + " AS "
+                        + MediaGroupResponseColumns.CATEGORY_TYPE.getColumnName(),
+                // Default is 1, we don't have recursive categories yet.
+                "1 AS " + MediaGroupResponseColumns.IS_LEAF_CATEGORY.getColumnName(),
+                CategoriesTableColumns.PREDEFINED_SORT_ORDER.getColumnName(),
+                "NULL AS " + AlbumsTableColumns.DATE_TAKEN_MS.getColumnName()
+        };
+    }
+
+    /**
+     * Helper to return the projection array for querying albums from cache database.
+     */
+    @NonNull
+    public static String[] getAlbumsCacheInternalProjection() {
+        final String authorityColumn = AlbumsTableColumns.AUTHORITY.getColumnName();
+        return new String[]{
+                "'" + MediaGroup.ALBUM.name() + "' AS "
+                        + MediaGroupResponseColumns.MEDIA_GROUP.getColumnName(),
+                AlbumsTableColumns.ALBUM_ID.getColumnName() + " AS "
+                        + MediaGroupResponseColumns.GROUP_ID.getColumnName(),
+                "((" + ALBUM_PICKER_ID_PREFIX + ") | "
+                        + AlbumsTableColumns.PICKER_ID.getColumnName() + ") AS "
+                        + MediaGroupResponseColumns.PICKER_ID.getColumnName(),
+                AlbumsTableColumns.DISPLAY_NAME.getColumnName() + " AS "
+                        + MediaGroupResponseColumns.DISPLAY_NAME.getColumnName(),
+                authorityColumn + " AS " + MediaGroupResponseColumns.AUTHORITY.getColumnName(),
+                AlbumsTableColumns.COVER_ID.getColumnName() + " AS "
+                        + CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID1,
+                "NULL AS " + CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID2,
+                "NULL AS " + CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID3,
+                "NULL AS " + CloudMediaProviderContract.MediaCategoryColumns.MEDIA_COVER_ID4,
+                "NULL AS " + MediaGroupResponseColumns.CATEGORY_TYPE.getColumnName(),
+                "NULL AS " + MediaGroupResponseColumns.IS_LEAF_CATEGORY.getColumnName(),
+                AlbumsTableColumns.PREDEFINED_SORT_ORDER.getColumnName(),
+                AlbumsTableColumns.DATE_TAKEN_MS.getColumnName()
+        };
+    }
 }
+

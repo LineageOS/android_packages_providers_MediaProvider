@@ -19,7 +19,6 @@ package com.android.providers.media.localsearch;
 import static com.android.providers.media.DatabaseHelper.EXTERNAL_DATABASE_NAME;
 import static com.android.providers.media.localsearch.ProcessingConstants.WORKER_LOCK;
 import static com.android.providers.media.localsearch.ProcessingUtils.isMediaProcessingRequired;
-import static com.android.providers.media.localsearch.ProcessingHelper.isNetworkAvailable;
 
 import android.content.ContentProviderClient;
 import android.content.Context;
@@ -31,6 +30,7 @@ import androidx.annotation.NonNull;
 import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
@@ -38,6 +38,7 @@ import com.android.providers.media.DatabaseHelper;
 import com.android.providers.media.MediaProvider;
 import com.android.providers.media.WorkManagerInitializer;
 import com.android.providers.media.appsearch.AppSearchDbManager;
+import com.android.providers.media.flags.Flags;
 
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -46,7 +47,7 @@ public class MediaProcessingRecoveryScheduler extends Worker {
     private static final String TAG = "ProcessingRecoveryJob";
     static final String PERIODIC_WORK_NAME = "MediaProcessingRecoveryJob";
     static final int WORK_INTERVAL_DAYS = 7;
-    private Optional<ProcessingHelper> mProcessingHelper;
+    private Optional<ProcessingHelper> mProcessingHelper = Optional.empty();
     private final Context mContext;
 
     public MediaProcessingRecoveryScheduler(@NonNull Context context,
@@ -59,10 +60,18 @@ public class MediaProcessingRecoveryScheduler extends Worker {
      * Enqueue unique periodic work to retry failed media processing tasks for local search.
      */
     public static void enqueueWork(Context context) {
+        WorkManager workManager = WorkManagerInitializer.getWorkManager(context);
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, cannot proceed with work scheduling/cancellation.");
+            return;
+        }
         if (isMediaProcessingRequired(context)) {
-            WorkManagerInitializer.getWorkManager(context).enqueueUniquePeriodicWork(
+            workManager.enqueueUniquePeriodicWork(
                     PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP,
                     createPeriodicWorkRequest());
+        } else {
+            // Disable any scheduled work if processing job no longer required.
+            workManager.cancelUniqueWork(PERIODIC_WORK_NAME);
         }
     }
 
@@ -82,7 +91,12 @@ public class MediaProcessingRecoveryScheduler extends Worker {
     public Result doWork() {
         Trace.beginSection("MediaProcessing.doRecoveryWork");
         try {
-            return doRecoveryWork();
+            if (isMediaProcessingRequired(mContext)) {
+                return doRecoveryWork();
+            }
+
+            // If processing recovery job is not required, return successfully
+            return Result.success();
         } finally {
             Trace.endSection();
         }
@@ -131,13 +145,10 @@ public class MediaProcessingRecoveryScheduler extends Worker {
                 processingHelper.enforceAppSearchDocumentLimit(
                         AppSearchDbManager.MAX_DOCUMENT_COUNT);
 
-                if (isNetworkAvailable(mContext)) {
-                    processingHelper.runRetryLocationLabels();
-                } else {
-                    Log.v(TAG, "No network connection. Skip location label processing");
+                if (Flags.enableMediaLabelProcessing()) {
+                    processingHelper.runRetryImageDescriptions();
+                    processingHelper.runRetryMediaEmbeddings();
                 }
-
-                // TODO(b/428140364) : Add retry for default media label processing
 
                 return Result.success();
             } catch (IllegalStateException e) {

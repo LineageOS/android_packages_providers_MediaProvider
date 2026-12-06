@@ -20,6 +20,7 @@ import static android.content.Context.BIND_AUTO_CREATE;
 import static java.util.Objects.requireNonNull;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.RequiresApi;
 import android.content.ComponentName;
 import android.content.Context;
@@ -35,6 +36,7 @@ import android.os.RemoteException;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.VisibleForTesting;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -55,18 +57,30 @@ import java.util.concurrent.Executor;
  * @see EmbeddedPhotoPickerProvider
  */
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-@FlaggedApi("com.android.providers.media.flags.enable_embedded_photopicker")
+@FlaggedApi(com.android.providers.media.flags.Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER)
 public class EmbeddedPhotoPickerProviderFactory {
 
     private EmbeddedPhotoPickerProviderFactory() {}
+
     /**
      * Method to maintain the count of currently opened photopicker sessions.
      *
      * To be overridden by child class
-     *
-     * @hide
      */
+    @Hide
     void onSessionClosed(@NonNull EmbeddedPhotoPickerClient client) {}
+
+    /**
+     * Returns the size of the client callback map for testing.
+     */
+    @Hide
+    @VisibleForTesting
+    public int getClientCallbackMapSize() {
+        if (this instanceof RuntimeEmbeddedPhotoPickerProvider) {
+            return ((RuntimeEmbeddedPhotoPickerProvider) this).mClientCallbackToWrapperMap.size();
+        }
+        return 0;
+    }
 
     /**
      * Returns an implementation of {@link EmbeddedPhotoPickerProvider} class.
@@ -79,9 +93,8 @@ public class EmbeddedPhotoPickerProviderFactory {
     /**
      * Implementation of {@link EmbeddedPhotoPickerProviderFactory} and
      * {@link EmbeddedPhotoPickerProvider}.
-     *
-     * @hide
      */
+    @Hide
     private static final class RuntimeEmbeddedPhotoPickerProvider
             extends EmbeddedPhotoPickerProviderFactory
             implements EmbeddedPhotoPickerProvider {
@@ -172,16 +185,21 @@ public class EmbeddedPhotoPickerProviderFactory {
                 Log.d(TAG, "openSession request received with params = " + sessionRequest);
             }
 
-            // Ensure that we never pass a stale ServiceConnection when we bindService.
-            ensureValidServiceConnectionExistsSerialized();
+            try {
+                // Ensure that we never pass a stale ServiceConnection when we bindService.
+                ensureValidServiceConnectionExistsSerialized();
 
-            // If connection is alive, execute openSession call on remote delegate.
-            // If not, try binding service and save request in a queue for future execution
-            // when service gets connected.
-            if (mConnection.isConnected()) {
-                openSessionInternalSerialized(sessionRequest);
-            } else {
-                bindServiceAndSaveRequestSerialized(sessionRequest);
+                // If connection is alive, execute openSession call on remote delegate.
+                // If not, try binding service and save request in a queue for future execution
+                // when service gets connected.
+                if (mConnection.isConnected()) {
+                    openSessionInternalSerialized(sessionRequest);
+                } else {
+                    bindServiceAndSaveRequestSerialized(sessionRequest);
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "Failed to open session", t);
+                reportSessionErrorLocked(clientWrapper, t);
             }
         }
 
@@ -223,19 +241,23 @@ public class EmbeddedPhotoPickerProviderFactory {
                 if (DEBUG) {
                     Log.d(TAG, "Couldn't make call to remote delegate. Retrying.");
                 }
-                mConnection.disposeLocked();
+                mConnection.unbindSerialized();
                 mEmbeddedPhotopicker = null;
                 if (sessionRequest.mTotalOpenSessionAttempts < OPEN_SESSION_ATTEMPTS_LIMIT) {
                     bindServiceAndSaveRequestSerialized(sessionRequest);
                 } else {
                     reportSessionErrorLocked(sessionRequest.mClientCallbackWrapper,
-                            /*cause*/ new RuntimeException("Unable to get valid remote delegate."
-                            + "Please request a new session"));
+                            /*cause*/ new RuntimeException("Unable to get valid remote delegate. "
+                            + "Please request a new session", e));
                 }
             } catch (RemoteException e) {
-                reportSessionErrorLocked(sessionRequest.mClientCallbackWrapper,
-                        new RemoteException("Remote delegate is Invalid! "
-                                + "Failed to open a session"));
+                RemoteException remoteException = new RemoteException("Remote delegate is Invalid! "
+                        + "Failed to open a session");
+                remoteException.initCause(e);
+                reportSessionErrorLocked(sessionRequest.mClientCallbackWrapper, remoteException);
+            } catch (Throwable t) {
+                Log.e(TAG, "Unexpected error during openSession IPC", t);
+                reportSessionErrorLocked(sessionRequest.mClientCallbackWrapper, t);
             }
         }
 
@@ -467,6 +489,7 @@ public class EmbeddedPhotoPickerProviderFactory {
         private void onBindingDiedSerialized() {
             // Unbind service and rebind..
             mConnection.unbindSerialized();
+            ensureValidServiceConnectionExistsSerialized();
             mConnection.bindServiceSerialized();
         }
 
@@ -477,9 +500,10 @@ public class EmbeddedPhotoPickerProviderFactory {
          * @param clientWrapper client callback
          * @param cause actual cause of this exception, can also be null
          */
-        private static void reportSessionErrorLocked(
+        private void reportSessionErrorLocked(
                 EmbeddedPhotoPickerClientWrapper clientWrapper,
                 Throwable cause) {
+            mClientCallbackToWrapperMap.remove(clientWrapper.getClientCallback());
             clientWrapper.onSessionError(
                     new ParcelableException(cause));
         }

@@ -17,12 +17,13 @@
 package com.android.providers.media.localsearch;
 
 import static com.android.providers.media.DatabaseHelper.EXTERNAL_DATABASE_NAME;
+import static com.android.providers.media.MediaProvider.MEDIAPROVIDER_PREFS;
 import static com.android.providers.media.localsearch.ProcessingConstants.WORKER_LOCK;
 import static com.android.providers.media.localsearch.ProcessingUtils.isMediaProcessingRequired;
-import static com.android.providers.media.localsearch.ProcessingHelper.isNetworkAvailable;
 
 import android.content.ContentProviderClient;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.Resources;
 import android.os.Trace;
 import android.provider.MediaStore;
@@ -32,6 +33,7 @@ import androidx.annotation.NonNull;
 import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
@@ -39,6 +41,7 @@ import com.android.providers.media.DatabaseHelper;
 import com.android.providers.media.MediaProvider;
 import com.android.providers.media.R;
 import com.android.providers.media.WorkManagerInitializer;
+import com.android.providers.media.flags.Flags;
 
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -46,8 +49,10 @@ import java.util.concurrent.TimeUnit;
 public class MediaProcessingWorkScheduler extends Worker {
     public static final String TAG = "MediaProcessingWorker";
     static final String PERIODIC_WORK_NAME = "MediaProcessingJob";
+    static final String MEDIA_PROCESSING_JOB_INTERVAL_PREF =
+            "media_processing_job_interval_hours";
     private static final int DEFAULT_WORK_INTERVAL_HOURS = 6;
-    private Optional<ProcessingHelper> mProcessingHelper;
+    private Optional<ProcessingHelper> mProcessingHelper = Optional.empty();
     private final Context mContext;
 
     public MediaProcessingWorkScheduler(@NonNull Context context,
@@ -67,6 +72,19 @@ public class MediaProcessingWorkScheduler extends Worker {
         }
     }
 
+    private static boolean hasWorkIntervalChanged(Context context, int workIntervalHours) {
+        SharedPreferences prefs = context.getSharedPreferences(MEDIAPROVIDER_PREFS,
+                Context.MODE_PRIVATE);
+        int previousWorkInterval = prefs.getInt(MEDIA_PROCESSING_JOB_INTERVAL_PREF, -1);
+
+        if (previousWorkInterval == -1 || previousWorkInterval != workIntervalHours) {
+            prefs.edit().putInt(MEDIA_PROCESSING_JOB_INTERVAL_PREF, workIntervalHours).apply();
+            return true;
+        }
+
+        return false;
+    }
+
     private static PeriodicWorkRequest createPeriodicWorkRequest(int workIntervalHours) {
         return new PeriodicWorkRequest.Builder(MediaProcessingWorkScheduler.class,
                 workIntervalHours, TimeUnit.HOURS)
@@ -82,13 +100,23 @@ public class MediaProcessingWorkScheduler extends Worker {
      * Enqueue unique periodic work to schedule media processing tasks for local search.
      */
     public static void enqueueWork(Context context) {
+        WorkManager workManager = WorkManagerInitializer.getWorkManager(context);
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, cannot proceed with work scheduling/cancellation.");
+            return;
+        }
         if (isMediaProcessingRequired(context)) {
-            // Use ExistingPeriodicWorkPolicy.REPLACE to accommodate changes in the work interval
-            // overlayable config.
             int workIntervalHours = getWorkIntervalHoursConfig(context);
-            WorkManagerInitializer.getWorkManager(context).enqueueUniquePeriodicWork(
-                    PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.REPLACE,
-                    createPeriodicWorkRequest(workIntervalHours));
+            if (hasWorkIntervalChanged(context, workIntervalHours)) {
+                // Use ExistingPeriodicWorkPolicy.REPLACE to accommodate changes in the work
+                // interval overlayable config.
+                workManager.enqueueUniquePeriodicWork(
+                        PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.REPLACE,
+                        createPeriodicWorkRequest(workIntervalHours));
+            }
+        } else {
+            // Disable any scheduled work if processing job no longer required.
+            workManager.cancelUniqueWork(PERIODIC_WORK_NAME);
         }
     }
 
@@ -97,12 +125,20 @@ public class MediaProcessingWorkScheduler extends Worker {
     public Result doWork() {
         Trace.beginSection("MediaProcessing.doWork");
         try {
-            return doProcessingWork();
+            if (isMediaProcessingRequired(mContext)) {
+                return doProcessingWork();
+            }
+
+            // If processing job is not required, return successfully
+            return Result.success();
         } finally {
             Trace.endSection();
         }
     }
 
+    /**
+     * Media Processing work is scheduled only for Android C+ devices.
+     */
     @SuppressWarnings("NewApi")
     private Result doProcessingWork() {
         Log.v(TAG, "Media processing job run started.");
@@ -146,13 +182,10 @@ public class MediaProcessingWorkScheduler extends Worker {
 
                 processingHelper.runProcessMetadataLabels();
 
-                if (isNetworkAvailable(mContext)) {
-                    processingHelper.runProcessLocationLabels();
-                } else {
-                    Log.v(TAG, "No network connection. Skip location label processing");
+                if (Flags.enableMediaLabelProcessing()) {
+                    processingHelper.runProcessImageDescriptions();
+                    processingHelper.runProcessMediaEmbeddings();
                 }
-
-                // TODO(b/428140364) : Add default media label processing
 
                 return Result.success();
             } catch (IllegalStateException e) {

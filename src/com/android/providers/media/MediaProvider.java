@@ -75,7 +75,6 @@ import static com.android.providers.media.AccessChecker.getWhereForOwnerPackageM
 import static com.android.providers.media.AccessChecker.getWhereForUserSelectedAccess;
 import static com.android.providers.media.AccessChecker.hasAccessToCollection;
 import static com.android.providers.media.AccessChecker.hasUserSelectedAccess;
-import static com.android.providers.media.AccessChecker.isRedactionNeededForPickerUri;
 import static com.android.providers.media.DatabaseBackupAndRecovery.DEFAULT_LEVEL_DB_VERSION;
 import static com.android.providers.media.DatabaseHelper.EXTERNAL_DATABASE_NAME;
 import static com.android.providers.media.DatabaseHelper.INTERNAL_DATABASE_NAME;
@@ -116,6 +115,7 @@ import static com.android.providers.media.LocalUriMatcher.AUDIO_PLAYLISTS_ID;
 import static com.android.providers.media.LocalUriMatcher.AUDIO_PLAYLISTS_ID_MEMBERS;
 import static com.android.providers.media.LocalUriMatcher.AUDIO_PLAYLISTS_ID_MEMBERS_ID;
 import static com.android.providers.media.LocalUriMatcher.CLI;
+import static com.android.providers.media.LocalUriMatcher.DELETED_FILES;
 import static com.android.providers.media.LocalUriMatcher.DOWNLOADS;
 import static com.android.providers.media.LocalUriMatcher.DOWNLOADS_ID;
 import static com.android.providers.media.LocalUriMatcher.FILES;
@@ -140,25 +140,24 @@ import static com.android.providers.media.LocalUriMatcher.VIDEO_THUMBNAILS;
 import static com.android.providers.media.LocalUriMatcher.VIDEO_THUMBNAILS_ID;
 import static com.android.providers.media.LocalUriMatcher.VOLUMES;
 import static com.android.providers.media.LocalUriMatcher.VOLUMES_ID;
-import static com.android.providers.media.PickerUriResolver.PICKER_GET_CONTENT_SEGMENT;
-import static com.android.providers.media.PickerUriResolver.PICKER_SEGMENT;
 import static com.android.providers.media.PickerUriResolver.PICKER_TRANSCODED_SEGMENT;
 import static com.android.providers.media.PickerUriResolver.getMediaUri;
+import static com.android.providers.media.flags.Flags.enableDeletedFilesApi;
 import static com.android.providers.media.flags.Flags.enableSpecialFormatColumn;
 import static com.android.providers.media.flags.Flags.indexMediaLatitudeLongitude;
-import static com.android.providers.media.flags.Flags.versionLockdown;
 import static com.android.providers.media.localsearch.MediaProcessingStatus.FILE_ID_COLUMN;
 import static com.android.providers.media.localsearch.MediaProcessingStatus.MEDIA_PROCESSING_STATUS_TABLE;
-import static com.android.providers.media.localsearch.ProcessingUtils.isDefaultSearchMediaServiceSupported;
-import static com.android.providers.media.localsearch.ProcessingUtils.isMediaProcessingRequired;
 import static com.android.providers.media.localsearch.ProcessingHelper.LAST_GEN_MODIFIED_WITH_LOCATION_LABEL;
 import static com.android.providers.media.localsearch.ProcessingHelper.LAST_GEN_MODIFIED_WITH_MEDIA_LABEL;
+import static com.android.providers.media.localsearch.ProcessingHelper.LAST_GEN_MODIFIED_WITH_EMBEDDINGS;
 import static com.android.providers.media.localsearch.ProcessingHelper.LAST_GEN_MODIFIED_WITH_METADATA_LABEL;
+import static com.android.providers.media.localsearch.ProcessingUtils.isDefaultSearchMediaServiceSupported;
+import static com.android.providers.media.localsearch.ProcessingUtils.isMediaProcessingRequired;
+import static com.android.providers.media.localsearch.ProcessingUtils.resetProcessingStateOnLocaleChange;
 import static com.android.providers.media.photopicker.data.ItemsProvider.EXTRA_MIME_TYPE_SELECTION;
 import static com.android.providers.media.scan.MediaScanner.REASON_DEMAND;
 import static com.android.providers.media.scan.MediaScanner.REASON_IDLE;
 import static com.android.providers.media.scan.MediaScanner.REASON_UNKNOWN;
-import static com.android.providers.media.util.DatabaseUtils.bindList;
 import static com.android.providers.media.util.FileUtils.DEFAULT_FOLDER_NAMES;
 import static com.android.providers.media.util.FileUtils.PATTERN_PENDING_FILEPATH_FOR_SQL;
 import static com.android.providers.media.util.FileUtils.buildPrimaryVolumeFile;
@@ -326,6 +325,8 @@ import com.android.providers.media.dao.FileRow;
 import com.android.providers.media.flags.Flags;
 import com.android.providers.media.fuse.ExternalStorageServiceImpl;
 import com.android.providers.media.fuse.FuseDaemon;
+import com.android.providers.media.localsearch.MediaProcessingRecoveryScheduler;
+import com.android.providers.media.localsearch.MediaProcessingWorkScheduler;
 import com.android.providers.media.metrics.PulledMetrics;
 import com.android.providers.media.photopicker.PhotoPickerActivity;
 import com.android.providers.media.photopicker.PickerDataLayer;
@@ -334,6 +335,7 @@ import com.android.providers.media.photopicker.data.ExternalDbFacade;
 import com.android.providers.media.photopicker.data.PickerDbFacade;
 import com.android.providers.media.photopicker.data.PickerSyncRequestExtras;
 import com.android.providers.media.photopicker.sync.PickerSyncLockManager;
+import com.android.providers.media.photopicker.sync.PickerSyncManager;
 import com.android.providers.media.photopicker.util.exceptions.UnableToAcquireLockException;
 import com.android.providers.media.photopicker.v2.PickerDataLayerV2;
 import com.android.providers.media.photopicker.v2.PickerUriResolverV2;
@@ -349,6 +351,7 @@ import com.android.providers.media.util.FileRestoreManager;
 import com.android.providers.media.util.FileTrashManager;
 import com.android.providers.media.util.FileUtils;
 import com.android.providers.media.util.ForegroundThread;
+import com.android.providers.media.util.GainmapBackfill;
 import com.android.providers.media.util.LocationMetadataUtils;
 import com.android.providers.media.util.Logging;
 import com.android.providers.media.util.LongArray;
@@ -1028,6 +1031,14 @@ public class MediaProvider extends ContentProvider {
                                 userToBeRemoved.getIdentifier());
                     }
                     break;
+                // Scheduling the picker periodic sync here too when the device is unlocked since it
+                // might be skipped in onCreate() if the device isn't unlocked by then.
+                case Intent.ACTION_USER_UNLOCKED:
+                    Log.i(TAG, "User unlocked, scheduling periodic background syncs.");
+                    PickerSyncManager syncManager = new PickerSyncManager(
+                            WorkManagerInitializer.getWorkManager(context), context);
+                    syncManager.schedulePeriodicSync(mConfigStore);
+                    break;
             }
         }
     };
@@ -1137,7 +1148,7 @@ public class MediaProvider extends ContentProvider {
                 return;
             }
 
-            handleInsertedRowForFuse(insertedRow.getId());
+            handleInsertedRowForFuse(helper, insertedRow);
             acceptWithExpansion(helper::notifyInsert, insertedRow.getVolumeName(),
                     insertedRow.getId(), insertedRow.getMediaType(), insertedRow.isDownload());
 
@@ -1181,8 +1192,7 @@ public class MediaProvider extends ContentProvider {
             final boolean isDownload = oldRow.isDownload() || newRow.isDownload();
             final Uri fileUri = MediaStore.Files.getContentUri(oldRow.getVolumeName(),
                     oldRow.getId());
-            handleUpdatedRowForFuse(oldRow.getPath(), oldRow.getOwnerPackageName(), oldRow.getId(),
-                    newRow.getId());
+            handleUpdatedRowForFuse(helper, oldRow, newRow);
             handleOwnerPackageNameChange(oldRow.getPath(), oldRow.getOwnerPackageName(),
                     newRow.getOwnerPackageName());
             acceptWithExpansion(helper::notifyUpdate, oldRow.getVolumeName(), oldRow.getId(),
@@ -1190,13 +1200,13 @@ public class MediaProvider extends ContentProvider {
 
             mDatabaseBackupAndRecovery.updateNextRowIdAndSetDirty(helper, oldRow, newRow);
 
-            if (VOLUME_EXTERNAL_PRIMARY.equals(oldRow.getVolumeName())
-                    && isMediaProcessingRequired(getContext())) {
+            if (deleteProcessingStatusRowOnUpdate(oldRow, newRow)) {
                 helper.runWithoutTransaction((db) -> {
                     db.delete(MEDIA_PROCESSING_STATUS_TABLE, FILE_ID_COLUMN + "=?",
                             new String[]{String.valueOf(oldRow.getId())});
                     return null;
                 });
+                helper.scheduleAppSearchDelete(oldRow.getId());
             }
 
             helper.postBackground(() -> {
@@ -1224,19 +1234,6 @@ public class MediaProvider extends ContentProvider {
                     if (isRestoreOperation) {
                         FileRestoreManager.deleteAllParentIfNonTrashed(new File(oldRow.getPath()),
                                 parentFile -> scanFileAsMediaProvider(parentFile));
-                    }
-                }
-
-                if (VOLUME_EXTERNAL_PRIMARY.equals(oldRow.getVolumeName())
-                        && isMediaProcessingRequired(getContext())) {
-                    Trace.beginSection("MP.onUpdate.cleanupAppSearch");
-                    try {
-                        AppSearchDbManager appSearchDb = new AppSearchDbManager(getContext());
-                        appSearchDb.deleteDocumentsByFileIds(List.of(oldRow.getId()));
-                    } catch (Exception e) {
-                        Log.v(TAG, "Failed to delete documents from AppSearch", e);
-                    } finally {
-                        Trace.endSection();
                     }
                 }
 
@@ -1270,6 +1267,17 @@ public class MediaProvider extends ContentProvider {
 
             handleDeletedRowForFuse(deletedRow.getPath(), deletedRow.getOwnerPackageName(),
                     deletedRow.getId());
+            // Only add entry to the deleted_files table if it's not a folder
+            // and the volume is currently attached.
+            Optional<Long> generation = Optional.empty();
+            if (helper.isExternal()
+                    && enableDeletedFilesApi()
+                    && deletedRow.getFormat() != MtpConstants.FORMAT_ASSOCIATION
+                    && isVolumeAttached(deletedRow.getVolumeName())) {
+                generation = Optional.of(helper.runWithoutTransaction(
+                        DatabaseHelper::getGeneration));
+                DeletedFilesHelper.onFileDeleted(helper, deletedRow, generation.get());
+            }
             acceptWithExpansion(helper::notifyDelete, deletedRow.getVolumeName(),
                     deletedRow.getId(), deletedRow.getMediaType(), deletedRow.isDownload());
 
@@ -1281,16 +1289,21 @@ public class MediaProvider extends ContentProvider {
                 mDatabaseBackupAndRecovery.markBackupAsDirty(helper, deletedRow);
             }
 
-            if (VOLUME_EXTERNAL_PRIMARY.equals(deletedRow.getVolumeName())
-                    && isMediaProcessingRequired(getContext())) {
+            if (deleteProcessingStatusRowOnDelete(deletedRow)) {
                 helper.runWithoutTransaction((db) -> {
                     db.delete(MEDIA_PROCESSING_STATUS_TABLE, FILE_ID_COLUMN + "=?",
                             new String[]{String.valueOf(deletedRow.getId())});
                     return null;
                 });
+                helper.scheduleAppSearchDelete(deletedRow.getId());
             }
 
+            final Optional<Long> finalGeneration = generation;
             helper.postBackground(() -> {
+                if (helper.isExternal() && finalGeneration.isPresent()) {
+                    mDatabaseBackupAndRecovery.backupDeletedFileData(helper, deletedRow,
+                            finalGeneration.get());
+                }
                 // Item no longer exists, so revoke all access to it
                 Trace.beginSection("MP.revokeUriPermission");
                 try {
@@ -1338,23 +1351,23 @@ public class MediaProvider extends ContentProvider {
                             (file) -> scanFileAsMediaProvider(file));
                 }
 
-                if (VOLUME_EXTERNAL_PRIMARY.equals(deletedRow.getVolumeName())
-                        && isMediaProcessingRequired(getContext())) {
-                    Trace.beginSection("MP.onDelete.cleanupAppSearch");
-                    try {
-                        AppSearchDbManager appSearchDb = new AppSearchDbManager(getContext());
-                        appSearchDb.deleteDocumentsByFileIds(List.of(deletedRow.getId()));
-                    } catch (Exception e) {
-                        Log.v(TAG, "Failed to delete documents from AppSearch", e);
-                    } finally {
-                        Trace.endSection();
-                    }
-                }
 
                 revokeUriPermissionGrantsOnDocumentsProvider(deletedRow);
             });
         }
     };
+
+    private boolean deleteProcessingStatusRowOnUpdate(@NonNull FileRow oldRow,
+            @NonNull FileRow newRow) {
+        return VOLUME_EXTERNAL_PRIMARY.equals(oldRow.getVolumeName())
+                && !oldRow.isPending() && !oldRow.isTrashed()
+                && isMediaProcessingRequired(getContext());
+    }
+
+    private boolean deleteProcessingStatusRowOnDelete(@NonNull FileRow deletedRow) {
+        return VOLUME_EXTERNAL_PRIMARY.equals(deletedRow.getVolumeName())
+                && isMediaProcessingRequired(getContext());
+    }
 
     private void updateNextGenerationNumber(DatabaseHelper helper) {
         if (!DatabaseBackupAndRecovery.isNextGenerationFlagEnabled()) {
@@ -1401,11 +1414,16 @@ public class MediaProvider extends ContentProvider {
         extras.putString(MediaStore.EXTRA_OLD_PATH, pathToBeRevoked);
 
         // Notify ExternalStorageProvider to revoke path-based grants
-        try {
-            getContext().getContentResolver().call(
-                    getExternalStorageProviderAuthority(),
-                    MediaStore.REVOKE_URI_PERMISSION_CALL,
-                    /* arg */ null, extras);
+        try (ContentProviderClient client = getContext().getContentResolver()
+                .acquireUnstableContentProviderClient(
+                        getExternalStorageProviderAuthority())) {
+            if (client != null) {
+                client.call(MediaStore.REVOKE_URI_PERMISSION_CALL, /* arg */ null, extras);
+            } else {
+                Log.w(TAG, "Failed to acquire content provider client for "
+                        + "ExternalStorageProvider to revoke permissions for "
+                        + pathToBeRevoked);
+            }
         } catch (Exception e) {
             Log.w(TAG, "Failed to revoke permissions for " + pathToBeRevoked
                     + " from ExternalStorageProvider", e);
@@ -1413,11 +1431,16 @@ public class MediaProvider extends ContentProvider {
 
         // Notify DownloadStorageProvider to revoke path-based grants
         if (isDownload) {
-            try {
-                getContext().getContentResolver().call(
-                        getDownloadsProviderAuthority(),
-                        MediaStore.REVOKE_URI_PERMISSION_CALL,
-                        /* arg */ null, extras);
+            try (ContentProviderClient client = getContext().getContentResolver()
+                    .acquireUnstableContentProviderClient(
+                            getDownloadsProviderAuthority())) {
+                if (client != null) {
+                    client.call(MediaStore.REVOKE_URI_PERMISSION_CALL, /* arg */ null, extras);
+                } else {
+                    Log.w(TAG, "Failed to acquire content provider client for "
+                            + "DownloadStorageProvider to revoke permissions for "
+                            + pathToBeRevoked);
+                }
             } catch (Exception e) {
                 Log.w(TAG, "Failed to revoke permissions for " + pathToBeRevoked
                         + " from DownloadStorageProvider", e);
@@ -1713,7 +1736,7 @@ public class MediaProvider extends ContentProvider {
                 mUriMatcher);
         mAsyncPickerFileOpener = new AsyncPickerFileOpener(this, mPickerUriResolver);
 
-        mExternalPrimaryBackupExecutor = new BackupExecutor(getContext(), mExternalDatabase);
+        mExternalPrimaryBackupExecutor = createBackupExecutor(getContext(), mExternalDatabase);
 
         if (SdkLevel.isAtLeastS()) {
             mTranscodeHelper = new TranscodeHelperImpl(context, this, mConfigStore);
@@ -1733,6 +1756,7 @@ public class MediaProvider extends ContentProvider {
         // where we would need to remove files stored by removed user.
         final IntentFilter userIntentFilter = new IntentFilter();
         userIntentFilter.addAction(Intent.ACTION_USER_REMOVED);
+        userIntentFilter.addAction(Intent.ACTION_USER_UNLOCKED);
         context.registerReceiver(mUserIntentReceiver, userIntentFilter);
 
         // Watch for invalidation of cached volumes
@@ -2046,17 +2070,26 @@ public class MediaProvider extends ContentProvider {
         // as null. Repopulates these columns only once for each device.
         LocationMetadataUtils.updateLocationMetadata(getContext(), mExternalDatabase, signal);
 
-        mExternalPrimaryBackupExecutor.doBackup(signal);
+        // Update gainmap metadata for image files. Uses _id to track progress
+        // across idle maintenance windows.
+        GainmapBackfill.backfillGainmap(getContext(), mExternalDatabase, signal);
+
+        mExternalPrimaryBackupExecutor.doBackup(signal, /* doFullBackup */ false);
 
         // In Android 15, certain MIME types were introduced that are not supported, this fixes
         // existing data with these unsupported MIME types
         fixUnsupportedMimeTypesForAndroid15(getContext());
 
-        MediaServiceV2.performCleanUp(getContext());
+        // Schedule media processing and recovery job. Ignores new attempt to schedule the job if
+        // a job with the same periodic frequency already exists.
+        MediaProcessingWorkScheduler.enqueueWork(getContext());
+        MediaProcessingRecoveryScheduler.enqueueWork(getContext());
 
         // Schedule unique periodic job to log Device Storage stats. Ignores new attempt to schedule
         // the job if a job is already scheduled.
         Metrics.scheduleDeviceStorageStateLoggingJob(getContext());
+
+        MediaServiceV2.performCleanUp(getContext());
 
         final long durationMillis = (SystemClock.elapsedRealtime() - startTime);
         Metrics.logIdleMaintenance(MediaStore.VOLUME_EXTERNAL, itemCount,
@@ -2146,8 +2179,9 @@ public class MediaProvider extends ContentProvider {
         Log.d(TAG, "Pruned " + stalePackages + " unknown packages");
     }
 
-    private void deleteStaleVolumes(CancellationSignal signal) {
-        mExternalDatabase.runWithTransaction((db) -> {
+    @VisibleForTesting
+    void deleteStaleVolumes(CancellationSignal signal) {
+        final Set<String> staleVolumes = mExternalDatabase.runWithTransaction((db) -> {
             final Set<String> recentVolumeNames = MediaStore
                     .getRecentExternalVolumeNames(getContext());
             final Set<String> knownVolumeNames = new ArraySet<>();
@@ -2160,14 +2194,33 @@ public class MediaProvider extends ContentProvider {
             final Set<String> staleVolumeNames = new ArraySet<>();
             staleVolumeNames.addAll(knownVolumeNames);
             staleVolumeNames.removeAll(recentVolumeNames);
-            for (String staleVolumeName : staleVolumeNames) {
-                final int num = db.delete("files", FileColumns.VOLUME_NAME + "=?",
-                        new String[] { staleVolumeName });
-                Log.d(TAG, "Forgot " + num + " stale items from " + staleVolumeName);
-                mDatabaseBackupAndRecovery.deleteBackupForVolume(staleVolumeName);
-            }
-            return null;
+            return staleVolumeNames;
         });
+
+        final int batchSize = 1000;
+        for (String staleVolumeName : staleVolumes) {
+            int totalDeleted = 0;
+            int numDeleted;
+            do {
+                if (signal != null) {
+                    signal.throwIfCanceled();
+                }
+                numDeleted = mExternalDatabase.runWithTransaction((db) -> {
+                    return db.delete("files",
+                            FileColumns.VOLUME_NAME + "=? AND _id IN "
+                                    + "(SELECT _id FROM files WHERE "
+                                    + FileColumns.VOLUME_NAME + "=? LIMIT " + batchSize + ")",
+                            new String[] { staleVolumeName, staleVolumeName });
+                });
+                totalDeleted += numDeleted;
+            } while (numDeleted == batchSize);
+            mExternalDatabase.runWithTransaction((db) -> {
+                DeletedFilesHelper.removeDeletedFilesForVolume(db, staleVolumeName);
+                return null;
+            });
+            Log.d(TAG, "Forgot " + totalDeleted + " stale items from " + staleVolumeName);
+            mDatabaseBackupAndRecovery.deleteBackupForVolume(staleVolumeName);
+        }
 
         synchronized (mDirectoryCache) {
             mDirectoryCache.clear();
@@ -2797,8 +2850,6 @@ public class MediaProvider extends ContentProvider {
         }
     }
 
-    /** TODO(b/242153950) :Add negative tests for permission check of file lookup of synthetic
-     * paths. */
     private FileLookupResult handlePickerFileLookup(int userId, int uid, @NonNull String path) {
         final File file = new File(path);
         final List<String> syntheticRelativePathSegments =
@@ -2815,15 +2866,20 @@ public class MediaProvider extends ContentProvider {
         switch (segmentCount) {
             case 1:
                 // .../picker or .../picker_get_content or .../picker_transcoded
-                if (lastSegment.equals(PICKER_SEGMENT)
-                        || lastSegment.equals(PICKER_GET_CONTENT_SEGMENT)
-                        || lastSegment.equals(PICKER_TRANSCODED_SEGMENT)) {
+                // If location metadata feature is enabled, lastSegment may have attributes
+                // like .../picker.location-true etc.
+                boolean isValidSegment = Flags.enablePhotopickerLocationMetadata()
+                        ? PickerUriResolver.isValidPickerUriSegment(lastSegment)
+                        : PickerUriResolver.isBasePickerSegment(lastSegment);
+
+                if (isValidSegment) {
                     result = file.exists() || file.mkdir();
                 }
                 break;
             case 2:
                 // .../picker/<user-id> or .../picker_get_content/<user-id> or
                 // .../picker_transcoded/<user-id>
+                // .../picker.location-true/<user-id> etc
                 try {
                     Integer.parseInt(lastSegment);
                     result = file.exists() || file.mkdir();
@@ -2836,12 +2892,14 @@ public class MediaProvider extends ContentProvider {
                 // .../picker/<user-id>/<authority> or
                 // .../picker_get_content/<user-id>/<authority> or
                 // .../picker_transcoded/<user-id>/<authority>
+                // .../picker.location-true/<user-id>/<authority> etc
                 result = preparePickerAuthorityPathSegment(file, lastSegment, uid);
                 break;
             case 4:
                 // .../picker/<user-id>/<authority>/media or
                 // .../picker_get_content/<user-id>/<authority>/media or
                 // .../picker_transcoded/<user-id>/<authority>/media
+                // .../picker.location-true/<user-id>/<authority>/media etc
                 if (lastSegment.equals("media")) {
                     result = file.exists() || file.mkdir();
                 }
@@ -2850,6 +2908,7 @@ public class MediaProvider extends ContentProvider {
                 // .../picker/<user-id>/<authority>/media/<media-id.extension> or
                 // .../picker_get_content/<user-id>/<authority>/media/<media-id.extension> or
                 // .../picker_transcoded/<user-id>/<authority>/media/<media-id.extension>
+                // .../picker.location-true/<user-id>/<authority>/media/<media-id.extension> etc
                 final String pickerSegmentType = syntheticRelativePathSegments.get(0);
                 final String fileUserId = syntheticRelativePathSegments.get(1);
                 final String authority = syntheticRelativePathSegments.get(2);
@@ -2873,9 +2932,9 @@ public class MediaProvider extends ContentProvider {
         }
 
         // ['', 'storage', 'emulated', '0', 'transforms', 'synthetic',
-        // 'picker' or 'picker_get_content' or 'picker_transcoded',
+        // 'picker' or 'picker_get_content' or 'picker_transcoded' or 'picker.location-true' etc,
         // '<user-id>', '<host>', 'media', '<fileName>']
-        final String pickerSegmentType = segments[6];
+        final String rawPickerSegment = segments[6];
         final String userId = segments[7];
         final String fileName = segments[10];
         final String host = segments[8];
@@ -2889,7 +2948,9 @@ public class MediaProvider extends ContentProvider {
 
         final String mediaId = fileName.substring(0, lastDotIndex);
         final ParcelFileDescriptor pfd;
-        if (pickerSegmentType.equalsIgnoreCase(PICKER_TRANSCODED_SEGMENT)) {
+        if (Flags.enablePhotopickerLocationMetadata()
+                ? PickerUriResolver.isPickerTranscodedSegment(rawPickerSegment)
+                : rawPickerSegment.equalsIgnoreCase(PICKER_TRANSCODED_SEGMENT)) {
             try {
                 pfd = mPhotoPickerTranscodeHelper.openTranscodedFile(host, mediaId);
             } catch (FileNotFoundException e) {
@@ -2932,15 +2993,12 @@ public class MediaProvider extends ContentProvider {
 
         try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
             final String mimeType = MimeUtils.resolveMimeType(new File(path));
-            // Picker segment indicates we need to force redact location metadata.
-            // Picker_get_content indicates that we need to check A_M_L permission to decide if the
-            // metadata needs to be redacted
             LocalCallingIdentity callingIdentityForOriginalUid = getCachedCallingIdentityForFuse(
                     uid);
-            final boolean isRedactionNeeded = pickerSegmentType.equalsIgnoreCase(PICKER_SEGMENT)
-                    || pickerSegmentType.equalsIgnoreCase(PICKER_TRANSCODED_SEGMENT)
-                    || callingIdentityForOriginalUid == null
-                    || isRedactionNeededForPickerUri(callingIdentityForOriginalUid);
+
+            final boolean isRedactionNeeded = PickerUriResolver.isPickerFileRedactionNeeded(
+                    rawPickerSegment, callingIdentityForOriginalUid);
+
             Log.v(TAG, "Redaction needed for file open: " + isRedactionNeeded);
             long[] redactionRanges = new long[0];
             if (isRedactionNeeded) {
@@ -2963,21 +3021,30 @@ public class MediaProvider extends ContentProvider {
         return false;
     }
 
-    private boolean preparePickerMediaIdPathSegment(File file, String pickerSegmentType,
+    private boolean preparePickerMediaIdPathSegment(File file, String rawPickerSegment,
             String authority, String fileName, String userId, int uid) {
         final String mediaId = extractFileName(fileName);
         final String[] projection = new String[]{MediaStore.PickerMediaColumns.SIZE};
 
-        final Uri uri = Uri.parse(
-                "content://media/" + pickerSegmentType + "/" + userId + "/" + authority + "/media/"
-                        + mediaId);
+        final Uri uri = new Uri.Builder()
+                .scheme("content")
+                .authority(MediaStore.AUTHORITY) // "media"
+                .appendPath(rawPickerSegment)
+                .appendPath(userId)
+                .appendPath(authority)
+                .appendPath("media")
+                .appendPath(mediaId)
+                .build();
+
         try (Cursor cursor = mPickerUriResolver.query(uri, projection, /* callingPid */0, uid,
                 mCallingIdentity.get().getPackageName())) {
             if (cursor != null && cursor.moveToFirst()) {
                 // For picker transcoded files, get their actual size, as ths value may differ from
                 // the source file. The code is put after the query operation to make sure that
                 // the app accessing the file have required permissions.
-                if (pickerSegmentType.equalsIgnoreCase(PICKER_TRANSCODED_SEGMENT)) {
+                if (Flags.enablePhotopickerLocationMetadata()
+                        ? PickerUriResolver.isPickerTranscodedSegment(rawPickerSegment)
+                        : rawPickerSegment.equalsIgnoreCase(PICKER_TRANSCODED_SEGMENT)) {
                     long size = mPhotoPickerTranscodeHelper.getTranscodedFileSize(authority,
                             mediaId);
                     if (size > 0) {
@@ -3567,7 +3634,9 @@ public class MediaProvider extends ContentProvider {
     private ContentValues getContentValuesForFuseRename(String path, String newMimeType,
             boolean wasHidden, boolean isHidden, boolean isSameMimeType) {
         ContentValues values = new ContentValues();
-        values.put(MediaColumns.MIME_TYPE, newMimeType);
+        if (!isSameMimeType) {
+            values.put(MediaColumns.MIME_TYPE, newMimeType);
+        }
         values.put(MediaColumns.DATA, path);
 
         if (isHidden) {
@@ -3971,7 +4040,10 @@ public class MediaProvider extends ContentProvider {
         try {
             final String newMimeType = MimeUtils.resolveMimeType(new File(newPath));
             final String oldMimeType = MimeUtils.resolveMimeType(new File(oldPath));
-            final boolean isSameMimeType = newMimeType.equalsIgnoreCase(oldMimeType);
+            final String oldExtension = extractFileExtension(oldPath);
+            final String newExtension = extractFileExtension(newPath);
+            final boolean isSameMimeType = newMimeType.equalsIgnoreCase(oldMimeType)
+                    && (oldExtension != null && oldExtension.equalsIgnoreCase(newExtension));
             ContentValues contentValues = getContentValuesForFuseRename(newPath, newMimeType,
                     wasHidden, isHidden, isSameMimeType);
             Bundle extras = new Bundle();
@@ -4084,6 +4156,14 @@ public class MediaProvider extends ContentProvider {
 
             if (!newPath.equals(getAbsoluteSanitizedPath(newPath))) {
                 Log.e(TAG, "New path name contains invalid characters.");
+                return OsConstants.EPERM;
+            }
+
+            // Block moving files to or from .trash-storage via FUSE directly to prevent
+            // bypassing Trash API.
+            if (Flags.enableTrashAndRestoreByFilePathApi()
+                    && (FileUtils.isPathInTrashDirectory(oldPath)
+                    || FileUtils.isPathInTrashDirectory(newPath))) {
                 return OsConstants.EPERM;
             }
 
@@ -4247,8 +4327,8 @@ public class MediaProvider extends ContentProvider {
                 }
             }
 
-            // For the uri with id cases, if it isn't returned in above query section, the result
-            // isn't as expected. Don't grant the permission.
+            // Deny permission for specific ID URIs that failed the ownership check above,
+            // as well as specific view mapping tables.
             switch (table) {
                 case AUDIO_MEDIA_ID:
                 case IMAGES_MEDIA_ID:
@@ -4261,6 +4341,11 @@ public class MediaProvider extends ContentProvider {
                 case AUDIO_PLAYLISTS_ID_MEMBERS_ID:
                 case AUDIO_ARTISTS_ID:
                 case AUDIO_ALBUMS_ID:
+                case AUDIO_GENRES_ALL_MEMBERS:
+                case AUDIO_GENRES_ID_MEMBERS:
+                case AUDIO_PLAYLISTS_ID_MEMBERS:
+                case AUDIO_ARTISTS_ID_ALBUMS:
+                case AUDIO_MEDIA_ID_GENRES:
                     return PackageManager.PERMISSION_DENIED;
                 default:
                     // continue below
@@ -4381,6 +4466,11 @@ public class MediaProvider extends ContentProvider {
         }
 
         final DatabaseHelper helper = getDatabaseForUri(uri);
+        if (table == DELETED_FILES) {
+            return DeletedFilesHelper.query(helper, projection, queryArgs, signal,
+                    mCallingIdentity.get());
+        }
+
         final SQLiteQueryBuilder qb = getQueryBuilder(TYPE_QUERY, table, uri, queryArgs,
                 honoredArgs::add, /* includedDefaultDirectoriesOptional */ Optional.empty());
         // Allowing hidden column _user_id for this query to support Cloned Profile use case.
@@ -4468,8 +4558,7 @@ public class MediaProvider extends ContentProvider {
         // Collect columns that need to be filtered to return as NULL.
         List<String> columnsToFilter = new ArrayList<>();
 
-        if (Flags.enableOemMetadata()
-                && !mCallingIdentity.get().checkCallingPermissionOemMetadata()) {
+        if (!mCallingIdentity.get().checkCallingPermissionOemMetadata()) {
             // Add OEM_METADATA column to columnsToFilter list
             columnsToFilter.add(OEM_METADATA);
         }
@@ -4565,10 +4654,10 @@ public class MediaProvider extends ContentProvider {
                 cleaned = cleaned.substring("ALL ".length()).trim();
             }
 
-            String[] split = splitProjection(projElement);
+            String[] split = splitProjection(cleaned);
             String expr = split[0];
             String alias = split[1];
-            String targetProjection = projElement;
+            String targetProjection = cleaned;
 
             boolean elementUpdated = false;
             for (String columnToFilter : columnsToFilter) {
@@ -4639,6 +4728,7 @@ public class MediaProvider extends ContentProvider {
             }
         }
     }
+
 
     /**
      * Constructs the following substitution string:
@@ -5360,17 +5450,44 @@ public class MediaProvider extends ContentProvider {
                     ? new File(currentPath).getParent() : null;
             boolean validPath = resultantFile.getParent().equals(currentDir);
 
+            if (Flags.enableTrashAndRestoreByFilePathApi()
+                    && FileUtils.isPathInTrashDirectory(resultantFile.getPath())
+                    && !isCallingPackageSelf()) {
+                // Validate that this is a legitimate trash request initiated via the API.
+                boolean isValidTrashRequest = isFileTrashRestoreEnabled()
+                        && currentPath != null
+                        && DatabaseUtils.getAsBoolean(values, MediaStore.MediaColumns.IS_TRASHED,
+                        false)
+                        && FileTrashManager.isValidTrashOperation(currentPath,
+                        resultantFile.getPath());
+
+                if (!isValidTrashRequest) {
+                    throw new IllegalArgumentException(
+                            "Moving files to .trash-storage directly is not allowed.");
+                }
+            }
+
             // If the file is being moved to or from the .trash-storage, the path validation
             // logic should compare the untrashed paths to determine if the move is valid.
-            if (isFileTrashRestoreEnabled() && !validPath && currentPath != null) {
+            if (isFileTrashRestoreEnabled() && currentPath != null) {
                 if (FileUtils.isTrashedFileInTrashDirectory(resultantFile.getPath())) {
                     // Trash case, where the res path is trashed path.
-                    validPath = FileTrashManager.isValidTrashOperation(currentPath,
-                            resultantFile.getPath());
+                    if (!FileTrashManager.isValidTrashOperation(currentPath,
+                            resultantFile.getPath())) {
+                        throw new IllegalArgumentException(
+                                "Invalid trash operation: " + currentPath + " -> "
+                                        + resultantFile.getPath());
+                    }
+                    validPath = true;
                 } else if (FileUtils.isTrashedFileInTrashDirectory(currentPath)) {
                     // Restore case, where the current path is trashed path.
-                    validPath = FileRestoreManager.isValidRestoreOperation(currentPath,
-                            resultantFile.getPath());
+                    if (!FileRestoreManager.isValidRestoreOperation(currentPath,
+                            resultantFile.getPath())) {
+                        throw new IllegalArgumentException(
+                                "Invalid restore operation: " + currentPath + " -> "
+                                        + resultantFile.getPath());
+                    }
+                    validPath = true;
                 }
             }
 
@@ -5851,6 +5968,9 @@ public class MediaProvider extends ContentProvider {
     }
 
     private void onLocaleChanged(boolean forceUpdate) {
+        boolean isSameLanguage =
+                mLastLocale.getLanguage().equalsIgnoreCase(Locale.getDefault().getLanguage());
+
         mInternalDatabase.runWithTransaction((db) -> {
             if (forceUpdate || !mLastLocale.equals(Locale.getDefault())) {
                 localizeTitles(db);
@@ -5858,6 +5978,10 @@ public class MediaProvider extends ContentProvider {
             }
             return null;
         });
+
+        if (!isSameLanguage) {
+            resetProcessingStateOnLocaleChange(getContext(), mExternalDatabase);
+        }
     }
 
     private void localizeTitles(@NonNull SQLiteDatabase db) {
@@ -5900,7 +6024,9 @@ public class MediaProvider extends ContentProvider {
         // compute bucket_id and bucket_display_name for all files
         String path = values.getAsString(MediaStore.MediaColumns.DATA);
         FileUtils.computeValuesFromData(values, isFuseThread());
-        values.put(MediaStore.MediaColumns.DATE_ADDED, System.currentTimeMillis() / 1000);
+        if (!(isCallingPackageSelf() && values.containsKey(MediaStore.MediaColumns.DATE_ADDED))) {
+            values.put(MediaStore.MediaColumns.DATE_ADDED, System.currentTimeMillis() / 1000);
+        }
 
         String title = values.getAsString(MediaStore.MediaColumns.TITLE);
         if (title == null && path != null) {
@@ -6043,7 +6169,7 @@ public class MediaProvider extends ContentProvider {
             try {
                 return qb.insert(helper, values);
             } catch (SQLiteConstraintException e) {
-                final String packages = getAllowedPackagesForUpsert(
+                final String[] packages = getAllowedPackagesForUpsert(
                         values.getAsString(MediaColumns.OWNER_PACKAGE_NAME));
                 SQLiteQueryBuilder qbForUpsert = getQueryBuilderForUpsert(path);
                 final long rowId = getIdIfPathOwnedByPackages(qbForUpsert, helper, path, packages);
@@ -6065,19 +6191,36 @@ public class MediaProvider extends ContentProvider {
      * @return row id of the entry with path {@code path} if the owner is one of {@code packages}.
      */
     private long getIdIfPathOwnedByPackages(@NonNull SQLiteQueryBuilder qb,
-            @NonNull DatabaseHelper helper, String path, String packages) {
+            @NonNull DatabaseHelper helper, String path, String[] packages) {
         final String[] projection = new String[] {FileColumns._ID};
-        final  String ownerPackageMatchClause = DatabaseUtils.bindSelection(
-                MediaColumns.OWNER_PACKAGE_NAME + " IN " + packages);
-        final String selection = FileColumns.DATA + " =? AND " + ownerPackageMatchClause;
+        final String placeholders = makePlaceholders(packages.length);
+        final String selection = FileColumns.DATA + " =? AND "
+                + MediaColumns.OWNER_PACKAGE_NAME + " IN " + placeholders;
+        final String[] selectionArgs = new String[1 + packages.length];
+        selectionArgs[0] = path;
+        System.arraycopy(packages, 0, selectionArgs, 1, packages.length);
 
-        try (Cursor c = qb.query(helper, projection, selection, new String[] {path}, null, null,
+        try (Cursor c = qb.query(helper, projection, selection, selectionArgs, null, null,
                 null, null, null)) {
             if (c.moveToFirst()) {
                 return c.getLong(0);
             }
         }
         return -1;
+    }
+
+    private static String makePlaceholders(int len) {
+        if (len < 1) {
+            return "(NULL)";
+        } else {
+            StringBuilder sb = new StringBuilder(len * 2 + 1);
+            sb.append("(?");
+            for (int i = 1; i < len; i++) {
+                sb.append(",?");
+            }
+            sb.append(")");
+            return sb.toString();
+        }
     }
 
     /**
@@ -6090,7 +6233,7 @@ public class MediaProvider extends ContentProvider {
      * requests upsert on behalf of another app
      * </ul>
      */
-    private String getAllowedPackagesForUpsert(@Nullable String givenOwnerPackage) {
+    private String[] getAllowedPackagesForUpsert(@Nullable String givenOwnerPackage) {
         ArrayList<String> packages = new ArrayList<>(
                 Arrays.asList(mCallingIdentity.get().getSharedPackageNamesArray()));
 
@@ -6103,7 +6246,7 @@ public class MediaProvider extends ContentProvider {
             // Allow DownloadProvider to Upsert if givenOwnerPackage is owner of the db row.
             packages.addAll(Arrays.asList(getSharedPackagesForPackage(givenOwnerPackage)));
         }
-        return bindList((Object[]) packages.toArray());
+        return packages.toArray(new String[0]);
     }
 
     /**
@@ -6206,6 +6349,10 @@ public class MediaProvider extends ContentProvider {
 
         final boolean allowHidden = isCallingPackageAllowedHidden();
         final int match = matchUri(uri, allowHidden);
+
+        if (match == DELETED_FILES) {
+            throw new UnsupportedOperationException("Insert not supported for deleted files");
+        }
 
         final String resolvedVolumeName = resolveVolumeName(uri);
 
@@ -6509,7 +6656,19 @@ public class MediaProvider extends ContentProvider {
 
         // Remember that caller is owner of this item, to speed up future
         // permission checks for this caller
-        mCallingIdentity.get().setOwned(rowId, true);
+        if (newUri != null) {
+            final int newMatch = matchUri(newUri, true);
+            switch (newMatch) {
+                case AUDIO_MEDIA_ID:
+                case VIDEO_MEDIA_ID:
+                case IMAGES_MEDIA_ID:
+                case FILES_ID:
+                case DOWNLOADS_ID:
+                case AUDIO_PLAYLISTS_ID:
+                    mCallingIdentity.get().setOwned(ContentUris.parseId(newUri), true);
+                    break;
+            }
+        }
 
         if (path != null && path.toLowerCase(Locale.ROOT).endsWith("/.nomedia")) {
             scanFileAsMediaProvider(new File(path).getParentFile());
@@ -6588,7 +6747,7 @@ public class MediaProvider extends ContentProvider {
 
     private static void appendWhereStandalone(@NonNull SQLiteQueryBuilder qb,
             @Nullable String selection, @Nullable Object... selectionArgs) {
-        qb.appendWhereStandalone(DatabaseUtils.bindSelection(selection, selectionArgs));
+        qb.appendWhereStandalone(selection, selectionArgs);
     }
 
     private static void appendWhereStandaloneFilter(@NonNull SQLiteQueryBuilder qb,
@@ -6707,12 +6866,13 @@ public class MediaProvider extends ContentProvider {
 
         // TODO: throw when requesting a currently unmounted volume
         final String volumeName = MediaStore.getVolumeName(uri);
-        final String includeVolumes;
+        final String[] volumes;
         if (MediaStore.VOLUME_EXTERNAL.equals(volumeName)) {
-            includeVolumes = bindList(mVolumeCache.getExternalVolumeNames().toArray());
+            volumes = mVolumeCache.getExternalVolumeNames().toArray(new String[0]);
         } else {
-            includeVolumes = bindList(volumeName);
+            volumes = new String[] { volumeName };
         }
+        final String includeVolumesPlaceholders = makePlaceholders(volumes.length);
 
         int matchPending = extras.getInt(QUERY_ARG_MATCH_PENDING, MATCH_DEFAULT);
         int matchTrashed = extras.getInt(QUERY_ARG_MATCH_TRASHED, MATCH_DEFAULT);
@@ -6773,7 +6933,9 @@ public class MediaProvider extends ContentProvider {
                     honored.accept(QUERY_ARG_MATCH_FAVORITE);
                 }
                 if (!includeAllVolumes) {
-                    appendWhereStandalone(qb, FileColumns.VOLUME_NAME + " IN " + includeVolumes);
+                    appendWhereStandalone(qb,
+                            FileColumns.VOLUME_NAME + " IN " + includeVolumesPlaceholders,
+                            (Object[]) volumes);
                 }
                 break;
             }
@@ -6820,7 +6982,9 @@ public class MediaProvider extends ContentProvider {
                     honored.accept(QUERY_ARG_MATCH_FAVORITE);
                 }
                 if (!includeAllVolumes) {
-                    appendWhereStandalone(qb, FileColumns.VOLUME_NAME + " IN " + includeVolumes);
+                    appendWhereStandalone(qb,
+                            FileColumns.VOLUME_NAME + " IN " + includeVolumesPlaceholders,
+                            (Object[]) volumes);
                 }
                 break;
             }
@@ -6873,7 +7037,9 @@ public class MediaProvider extends ContentProvider {
                     honored.accept(QUERY_ARG_MATCH_FAVORITE);
                 }
                 if (!includeAllVolumes) {
-                    appendWhereStandalone(qb, FileColumns.VOLUME_NAME + " IN " + includeVolumes);
+                    appendWhereStandalone(qb,
+                            FileColumns.VOLUME_NAME + " IN " + includeVolumesPlaceholders,
+                            (Object[]) volumes);
                 }
                 break;
             }
@@ -6903,7 +7069,9 @@ public class MediaProvider extends ContentProvider {
                     honored.accept(QUERY_ARG_MATCH_FAVORITE);
                 }
                 if (!includeAllVolumes) {
-                    appendWhereStandalone(qb, FileColumns.VOLUME_NAME + " IN " + includeVolumes);
+                    appendWhereStandalone(qb,
+                            FileColumns.VOLUME_NAME + " IN " + includeVolumesPlaceholders,
+                            (Object[]) volumes);
                 }
                 break;
             }
@@ -6927,8 +7095,9 @@ public class MediaProvider extends ContentProvider {
                     // for querying, we should only include database rows of
                     // the attached volumes.
                     if (!includeAllVolumes) {
-                        appendWhereStandalone(qb, FileColumns.VOLUME_NAME + " IN "
-                             + includeVolumes);
+                        appendWhereStandalone(qb,
+                                FileColumns.VOLUME_NAME + " IN " + includeVolumesPlaceholders,
+                                (Object[]) volumes);
                     }
                 } else {
                     qb.setTables("audio_playlists_map");
@@ -7024,7 +7193,9 @@ public class MediaProvider extends ContentProvider {
                     honored.accept(QUERY_ARG_MATCH_FAVORITE);
                 }
                 if (!includeAllVolumes) {
-                    appendWhereStandalone(qb, FileColumns.VOLUME_NAME + " IN " + includeVolumes);
+                    appendWhereStandalone(qb,
+                            FileColumns.VOLUME_NAME + " IN " + includeVolumesPlaceholders,
+                            (Object[]) volumes);
                 }
                 break;
             }
@@ -7057,7 +7228,9 @@ public class MediaProvider extends ContentProvider {
                     honored.accept(QUERY_ARG_MATCH_FAVORITE);
                 }
                 if (!includeAllVolumes) {
-                    appendWhereStandalone(qb, FileColumns.VOLUME_NAME + " IN " + includeVolumes);
+                    appendWhereStandalone(qb,
+                            FileColumns.VOLUME_NAME + " IN " + includeVolumesPlaceholders,
+                            (Object[]) volumes);
                 }
                 break;
             }
@@ -7087,7 +7260,9 @@ public class MediaProvider extends ContentProvider {
                     honored.accept(QUERY_ARG_MATCH_FAVORITE);
                 }
                 if (!includeAllVolumes) {
-                    appendWhereStandalone(qb, FileColumns.VOLUME_NAME + " IN " + includeVolumes);
+                    appendWhereStandalone(qb,
+                            FileColumns.VOLUME_NAME + " IN " + includeVolumesPlaceholders,
+                            (Object[]) volumes);
                 }
                 break;
             }
@@ -7377,6 +7552,10 @@ public class MediaProvider extends ContentProvider {
         final boolean allowHidden = isCallingPackageAllowedHidden();
         final int match = mUriMatcher.matchUri(uri, allowHidden, isCallerPhotoPicker());
 
+        if (match == DELETED_FILES) {
+            throw new UnsupportedOperationException("Delete not supported for deleted files");
+        }
+
         switch (match) {
             case PICKER_INTERNAL_V2:
                 return PickerUriResolverV2.delete(uri, extras);
@@ -7503,7 +7682,8 @@ public class MediaProvider extends ContentProvider {
                             mCallingIdentity.get().setOwned(id, false);
 
                             deleteIfAllowed(uri, extras, data);
-                            int res = qb.delete(helper, BaseColumns._ID + "=" + id, null);
+                            int res = qb.delete(helper, BaseColumns._ID + "=?",
+                                    new String[] { Long.toString(id) });
                             count += res;
                             // Avoid ArrayIndexOutOfBounds if more mediaTypes are added,
                             // but mediaTypeSize is not updated
@@ -7793,6 +7973,10 @@ public class MediaProvider extends ContentProvider {
                 initMediaSets(extras);
                 return new Bundle();
             }
+            case MediaStore.PICKER_CATEGORIES_AND_ALBUMS_INIT_CALL: {
+                initCategoriesAndAlbums(extras);
+                return new Bundle();
+            }
             case MediaStore.PICKER_GET_SEARCH_PROVIDERS_CALL: {
                 return getPickerSearchProviders();
             }
@@ -7904,17 +8088,16 @@ public class MediaProvider extends ContentProvider {
             throw new UnsupportedOperationException("File trash not supported");
         }
 
-        // Apps cannot access trash API without MANAGE_EXTERNAL_STORAGE permission
-        verifyCallerHasManageExternalStoragePermission();
+        // Verify caller has MANAGE_EXTERNAL_STORAGE permission and access to the file path.
+        final String path = extras.getString(MediaStore.FILE_PATH);
+        verifyCallerHasManageExternalStorageAndAccess(path);
 
         Bundle result = new Bundle();
 
-        String path = null;
+        final LocalCallingIdentity token = clearLocalCallingIdentity();
         try {
-            path = extras.getString(MediaStore.FILE_PATH);
             String trashedPath = FileTrashManager.trashFile(path,
                     this::renameUncheckedForFuse);
-
             // Since the trash operation involves low-level file rename and move operations,
             // need to invalidate the dentry cache for the affected paths.
             markPathAsDeletedAndInvalidateFuseDentry(path);
@@ -7923,6 +8106,8 @@ public class MediaProvider extends ContentProvider {
             result.putString(MediaStore.FILE_PATH, trashedPath);
         } catch (Exception e) {
             throw new RuntimeException(e);
+        } finally {
+            restoreLocalCallingIdentity(token);
         }
 
         return result;
@@ -7933,17 +8118,26 @@ public class MediaProvider extends ContentProvider {
             throw new UnsupportedOperationException("File restore not supported");
         }
 
-        // Apps cannot access Restore API without MANAGE_EXTERNAL_STORAGE permission
-        verifyCallerHasManageExternalStoragePermission();
+        // Verify caller has MANAGE_EXTERNAL_STORAGE permission and access to the restored paths.
+        final String trashedPath = extras.getString(MediaStore.FILE_PATH);
+        final String targetParentPath = extras.getString(
+                MediaStore.PARENT_FILE_PATH); // This can be null
+        verifyCallerHasManageExternalStorageAndAccess(trashedPath);
+        if (trashedPath != null) {
+            final File trashedFile = new File(trashedPath);
+            verifyCallerHasManageExternalStorageAndAccess(
+                    FileRestoreManager.getTargetPath(trashedFile));
+            if (targetParentPath != null) {
+                verifyCallerHasManageExternalStorageAndAccess(
+                        FileRestoreManager.getValidTargetPath(targetParentPath));
+            }
+        }
 
         Bundle result = new Bundle();
-        String trashedPath;
-        String targetPath;
+        final LocalCallingIdentity token = clearLocalCallingIdentity();
         try {
-            trashedPath = extras.getString(MediaStore.FILE_PATH);
-            targetPath = extras.getString(MediaStore.PARENT_FILE_PATH); // This can be null
             String restoredPath = FileRestoreManager.restoreFile(trashedPath,
-                    Optional.ofNullable(targetPath), this::renameUncheckedForFuse,
+                    Optional.ofNullable(targetParentPath), this::renameUncheckedForFuse,
                     this::scanFileAsMediaProvider);
 
             // Since the restore operation involves low-level file rename and move operations,
@@ -7954,16 +8148,38 @@ public class MediaProvider extends ContentProvider {
             result.putString(MediaStore.FILE_PATH, restoredPath);
         } catch (Exception e) {
             throw new RuntimeException(e);
+        } finally {
+            restoreLocalCallingIdentity(token);
         }
 
         return result;
     }
 
+    /**
+     * Verifies that the caller has MANAGE_EXTERNAL_STORAGE permission and access to the given path.
+     */
     @VisibleForTesting
-    protected void verifyCallerHasManageExternalStoragePermission() {
+    protected void verifyCallerHasManageExternalStorageAndAccess(@Nullable String path) {
         if (!isCallingPackageManager()) {
             throw new SecurityException("File restoring operations requires the "
                     + "MANAGE_EXTERNAL_STORAGE permission for the calling package");
+        }
+        if (path == null) {
+            return;
+        }
+        try {
+            final String canonicalPath = FileUtils.getCanonicalPath(path);
+            final int pathUserId = FileUtils.extractUserId(canonicalPath);
+            if (pathUserId != -1 && pathUserId != sUserId
+                    && !isAppCloneUserPair(sUserId, pathUserId)) {
+                throw new SecurityException("Cross-user operation not permitted for path: " + path);
+            }
+            if (isPrivatePackagePathNotAccessibleByCaller(canonicalPath)) {
+                throw new SecurityException("Calling package doesn't have access to private path: "
+                        + path);
+            }
+        } catch (IOException e) {
+            throw new SecurityException("Malformed or unresolvable path: " + path, e);
         }
     }
 
@@ -8183,10 +8399,11 @@ public class MediaProvider extends ContentProvider {
     }
 
     /**
-     * Triggers backup for MediaProvider.
+     * Triggers full backup for MediaProvider.
      */
-    public void triggerBackup() {
-        mExternalPrimaryBackupExecutor.doBackup(null);
+    public void triggerFullBackup() {
+        mExternalPrimaryBackupExecutor.doBackup(/* cancellationSignal */ null,
+                /* doFullBackup */ true);
     }
 
     @Nullable
@@ -8298,7 +8515,7 @@ public class MediaProvider extends ContentProvider {
 
     @VisibleForTesting
     boolean shouldLockdownMediaStoreVersion() {
-        return versionLockdown() && CompatChanges.isChangeEnabled(
+        return CompatChanges.isChangeEnabled(
                 LOCKDOWN_MEDIASTORE_VERSION, mCallingIdentity.get().uid);
     }
 
@@ -8329,6 +8546,11 @@ public class MediaProvider extends ContentProvider {
 
     private Bundle getResultForGetDocumentUri(String method, Bundle extras) {
         long getDocumentUriStartTime = SystemClock.elapsedRealtimeNanos();
+
+        if (extras != null) {
+            // REDACTED_URI_BUNDLE_KEY extra should only be set inside MediaProvider.
+            extras.remove(QUERY_ARG_REDACTED_URI);
+        }
 
         final Uri mediaUri = extras.getParcelable(MediaStore.EXTRA_URI);
         if (!isCallingPackageDocumentsManager()) {
@@ -8716,6 +8938,16 @@ public class MediaProvider extends ContentProvider {
         PickerDataLayerV2.triggerMediaSetsSync(extras, getContext());
     }
 
+    private void initCategoriesAndAlbums(@NonNull Bundle extras) {
+        Objects.requireNonNull(extras);
+        Log.i(TAG, "Extras received for categories and albums init: " + extras);
+        if (!checkPermissionSelf(Binder.getCallingUid()) && !isCallerPhotoPicker()) {
+            throw new SecurityException(
+                    getSecurityExceptionMessage("Picker categories and albums init"));
+        }
+        PickerDataLayerV2.triggerCategoriesAndAlbumsSync(extras, getContext());
+    }
+
     @NotNull
     private Bundle getResultForPickerTranscode(@NonNull Bundle extras) {
         long pickerTranscodeCallStartTime = SystemClock.elapsedRealtimeNanos();
@@ -8739,6 +8971,11 @@ public class MediaProvider extends ContentProvider {
         // Return the result.
         final Bundle bundle = new Bundle();
         bundle.putBoolean(MediaStore.PICKER_TRANSCODE_RESULT, transcodeResult);
+        if (transcodeResult) {
+            long transcodedSizeBytes =
+                    mPhotoPickerTranscodeHelper.getTranscodedFileSize(uri);
+            bundle.putLong("transcoded_size_bytes", transcodedSizeBytes);
+        }
 
         long pickerTranscodeCallExecutionTime =
                 SystemClock.elapsedRealtimeNanos() - pickerTranscodeCallStartTime;
@@ -8750,7 +8987,8 @@ public class MediaProvider extends ContentProvider {
     @NotNull
     private Bundle getResultForGetCloudProvider() {
         if (!checkPermissionShell(Binder.getCallingUid())
-                && !checkPermissionSelf(Binder.getCallingUid())) {
+                && !checkPermissionSelf(Binder.getCallingUid())
+                && !isCallerPhotoPicker()) {
             throw new SecurityException(
                     getSecurityExceptionMessage("Get cloud provider"));
         }
@@ -8975,7 +9213,14 @@ public class MediaProvider extends ContentProvider {
                         + Binder.getCallingUid());
 
         try {
-            WorkManager workManager =  WorkManager.getInstance(getContext());
+            WorkManager workManager = WorkManagerInitializer.getWorkManager(getContext());
+            if (workManager == null) {
+                Log.w(TAG, "WorkManager is null, user might be locked. "
+                        + "Returning early in getResultForMediaServiceV2Call");
+                Bundle result = new Bundle();
+                result.putString(WORK_INFO_STATE, null);
+                return result;
+            }
             // cancel all existing works so that it does interfere with our test
             workManager.cancelAllWork();
 
@@ -9084,7 +9329,6 @@ public class MediaProvider extends ContentProvider {
                     bundle.getLong(MediaItem.PROPERTY_DATE_TAKEN),
                     bundle.getString(MediaItem.PROPERTY_VOLUME_NAME)
             );
-            item.setNamespace(bundle.getString(MediaItem.PROPERTY_NAMESPACE));
             item.setMetadataExtracted(bundle.getString(MediaItem.PROPERTY_METADATA_EXTRACTED));
             documents.add(item);
         }
@@ -9094,7 +9338,7 @@ public class MediaProvider extends ContentProvider {
         AppSearchDbManager appSearchDbManager = null;
         try {
             appSearchDbManager = new AppSearchDbManager(getContext());
-            appSearchDbManager.insertDocuments(documents);
+            appSearchDbManager.upsertDocuments(documents, /* updateOnly */ false);
         } catch (Exception e) {
             throw new RuntimeException("Failed to create documents in appsearch db", e);
         } finally {
@@ -9151,6 +9395,7 @@ public class MediaProvider extends ContentProvider {
                 .putLong(LAST_GEN_MODIFIED_WITH_METADATA_LABEL, 0L)
                 .putLong(LAST_GEN_MODIFIED_WITH_LOCATION_LABEL, 0L)
                 .putLong(LAST_GEN_MODIFIED_WITH_MEDIA_LABEL, 0L)
+                .putLong(LAST_GEN_MODIFIED_WITH_EMBEDDINGS, 0L)
                 .apply();
 
         return Bundle.EMPTY;
@@ -9190,7 +9435,15 @@ public class MediaProvider extends ContentProvider {
         } catch (Exception e) {
             Log.e(TAG, "Failed to backup row in level db", e);
         }
-        mDatabaseBackupAndRecovery.saveVersionInLevelDb(volumeName, DEFAULT_LEVEL_DB_VERSION);
+        try {
+            String fuseFilePath = DatabaseBackupAndRecovery
+                    .getFuseFilePathFromVolumeName(volumeName);
+            FuseDaemon daemon = mDatabaseBackupAndRecovery.getFuseDaemonForFileWithWait(
+                    new File(fuseFilePath));
+            daemon.saveLevelDbVersion(volumeName, String.valueOf(DEFAULT_LEVEL_DB_VERSION));
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to force update leveldb version.", e);
+        }
 
         return null;
     }
@@ -9289,6 +9542,10 @@ public class MediaProvider extends ContentProvider {
 
             String outputPath = result.filePath;
             boolean shouldRedact = result.shouldRedact;
+
+            if (!shouldRedact) {
+                shouldRedact = isRedactionNeededForFilepath(outputPath);
+            }
 
             int posixMode = Os.fcntlInt(inputPfd.getFileDescriptor(), F_GETFL,
                     0 /* args */);
@@ -9580,6 +9837,11 @@ public class MediaProvider extends ContentProvider {
 
         public ParcelFileDescriptor ensureThumbnail(Uri uri, CancellationSignal signal)
                 throws IOException {
+            final File file = queryForDataFile(uri, signal);
+            if (file == null || !file.exists()) {
+                throw new FileNotFoundException("File not found: " + file);
+            }
+
             // First attempt to fast-path by opening the thumbnail; if it
             // doesn't exist we fall through to create it below
             final File thumbFile = getThumbnailFile(uri);
@@ -9589,7 +9851,7 @@ public class MediaProvider extends ContentProvider {
                 // Cache miss
             }
 
-            if (Flags.enableAsyncThumbnailGeneration()) {
+            if (Flags.enableAsyncThumbnails()) {
                 return executeAsyncThumbnail(uri, signal);
             }
 
@@ -9865,6 +10127,11 @@ public class MediaProvider extends ContentProvider {
 
         final boolean allowHidden = isCallingPackageAllowedHidden();
         final int match = matchUri(uri, allowHidden);
+
+        if (match == DELETED_FILES) {
+            throw new UnsupportedOperationException("Update not supported for deleted files");
+        }
+
         final DatabaseHelper helper = getDatabaseForUri(uri);
 
         switch (match) {
@@ -10384,8 +10651,16 @@ public class MediaProvider extends ContentProvider {
         // update() from /sdcard/DCIM/Foo.jpeg - Allowed
         // update() from /sdcard/Android/media/com.foo/image.jpeg - Allowed for
         // callingPackage=com.foo, not allowed for callingPackage=com.bar
+        // Apps with legacy write access are granted an exception to cross-package move restrictions
+        // specifically for moving files to or from .trash-storage, preserving their ability to
+        // trash and restore files belonging to other packages under the new trash flow.
+        final boolean isLegacyWriteAppWithNewTrashFlow = isCallingPackageLegacyWrite()
+                && (FileUtils.isTrashedFileInTrashDirectory(srcPath)
+                        || FileUtils.isTrashedFileInTrashDirectory(destPath));
+
         final boolean isSrcUpdateAllowed = srcOwner == null
-                || isCallingIdentitySharedPackageName(srcOwner);
+                || isCallingIdentitySharedPackageName(srcOwner)
+                || isLegacyWriteAppWithNewTrashFlow;
 
         // 4. Allow update to dstPath if the destination is not a owned path or calling package is
         // the owner of the destination path or calling package shares the UID with the owner of the
@@ -10394,7 +10669,8 @@ public class MediaProvider extends ContentProvider {
         // update() to /sdcard/Android/media/com.foo/image.jpeg - Allowed for
         // callingPackage=com.foo, not allowed for callingPackage=com.bar
         final boolean isDestUpdateAllowed = destOwner == null
-                || isCallingIdentitySharedPackageName(destOwner);
+                || isCallingIdentitySharedPackageName(destOwner)
+                || isLegacyWriteAppWithNewTrashFlow;
 
         return isSrcUpdateAllowed && isDestUpdateAllowed;
     }
@@ -10470,7 +10746,7 @@ public class MediaProvider extends ContentProvider {
                         matchUri(uri, allowHidden), uri, extras, null,
                         /* includedDefaultDirectoriesOptional */ Optional.empty());
                 final long rowId = getIdIfPathOwnedByPackages(qbForReplace, helper, path,
-                        mCallingIdentity.get().getSharedPackagesAsString());
+                        mCallingIdentity.get().getSharedPackageNamesArray());
 
                 if (rowId != -1 && qbForReplace.delete(helper, "_id=?",
                         new String[] {Long.toString(rowId)}) == 1) {
@@ -11229,23 +11505,32 @@ public class MediaProvider extends ContentProvider {
         values.put(MediaColumns.HEIGHT, bitmapOpts.outHeight);
     }
 
-    private void handleInsertedRowForFuse(long rowId) {
+    private void handleInsertedRowForFuse(@NonNull DatabaseHelper helper,
+            @NonNull FileRow insertedRow) {
         if (isFuseThread()) {
             // Removes restored row ID saved list.
-            mCallingIdentity.get().removeDeletedRowId(rowId);
+            if (mCallingIdentity.get().removeDeletedRowId(insertedRow.getId())) {
+                if (enableDeletedFilesApi()) {
+                    // Clean up the deleted_files table as this ID is being reused.
+                    DeletedFilesHelper.onFileInserted(helper, insertedRow);
+                    helper.postBackground(() -> {
+                        mDatabaseBackupAndRecovery.removeDeletedFileFromBackup(helper, insertedRow);
+                    });
+                }
+            }
         }
     }
 
-    private void handleUpdatedRowForFuse(@NonNull String oldPath, @NonNull String ownerPackage,
-            long oldRowId, long newRowId) {
-        if (oldRowId == newRowId) {
+    private void handleUpdatedRowForFuse(@NonNull DatabaseHelper helper, @NonNull FileRow oldRow,
+            @NonNull FileRow newRow) {
+        if (oldRow.getId() == newRow.getId()) {
             // Update didn't delete or add row ID. We don't need to save row ID or remove saved
             // deleted ID.
             return;
         }
 
-        handleDeletedRowForFuse(oldPath, ownerPackage, oldRowId);
-        handleInsertedRowForFuse(newRowId);
+        handleDeletedRowForFuse(oldRow.getPath(), oldRow.getOwnerPackageName(), oldRow.getId());
+        handleInsertedRowForFuse(helper, newRow);
     }
 
     private void handleDeletedRowForFuse(@NonNull String path, @NonNull String ownerPackage,
@@ -11986,56 +12271,7 @@ public class MediaProvider extends ContentProvider {
         final LocalCallingIdentity token =
                 clearLocalCallingIdentity(getCachedCallingIdentityForFuse(uid));
         try {
-            if (!isRedactionNeeded()
-                    || shouldBypassFuseRestrictions(/* forWrite */ false, path)) {
-                return new long[0];
-            }
-
-            final Uri contentUri = FileUtils.getContentUriForPath(path);
-            final String[] projection = new String[]{
-                    MediaColumns.OWNER_PACKAGE_NAME, MediaColumns._ID , FileColumns.MEDIA_TYPE};
-            final String selection = MediaColumns.DATA + "=?";
-            final String[] selectionArgs = new String[]{path};
-            final String ownerPackageName;
-            final int id;
-            final int mediaType;
-            // Query as MediaProvider as non-RES apps will result in FileNotFoundException.
-            // Note: The caller uid already has passed permission checks to access this file.
-            try (final Cursor c = queryForSingleItemAsMediaProvider(contentUri, projection,
-                    selection, selectionArgs, null)) {
-                c.moveToFirst();
-                ownerPackageName = c.getString(0);
-                id = c.getInt(1);
-                mediaType = c.getInt(2);
-            } catch (FileNotFoundException e) {
-                // Ideally, this shouldn't happen unless the file was deleted after we checked its
-                // existence and before we get to the redaction logic here. In this case we throw
-                // and fail the operation and FuseDaemon should handle this and fail the whole open
-                // operation gracefully.
-                throw new FileNotFoundException(
-                        path + " not found while calculating redaction ranges: " + e.getMessage());
-            }
-
-            final boolean callerIsOwner = Objects.equals(getCallingPackageOrSelf(),
-                    ownerPackageName);
-
-            // Do not redact if the caller is the owner
-            if (callerIsOwner) {
-                return new long[0];
-            }
-
-            // Do not redact if the caller has write uri permission granted on the file.
-            final Uri fileUri = ContentUris.withAppendedId(contentUri, id);
-            boolean callerHasWriteUriPermission = getContext().checkUriPermission(
-                    fileUri, mCallingIdentity.get().pid, mCallingIdentity.get().uid,
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PERMISSION_GRANTED;
-            if (callerHasWriteUriPermission) {
-                return new long[0];
-            }
-            // Check if the caller has write access to other uri formats for the same file.
-            callerHasWriteUriPermission = getOtherUriGrantsForPath(path, mediaType,
-                    Long.toString(id), /* forWrite */ true) != null;
-            if (callerHasWriteUriPermission) {
+            if (!isRedactionNeededForFilepath(path)) {
                 return new long[0];
             }
 
@@ -12043,6 +12279,57 @@ public class MediaProvider extends ContentProvider {
         } finally {
             restoreLocalCallingIdentity(token);
         }
+    }
+
+    private boolean isRedactionNeededForFilepath(String path) throws FileNotFoundException {
+        if (!isRedactionNeeded() || shouldBypassFuseRestrictions(/* forWrite */ false, path)) {
+            return false;
+        }
+
+        final Uri contentUri = FileUtils.getContentUriForPath(path);
+        final String[] projection = new String[]{MediaColumns.OWNER_PACKAGE_NAME, MediaColumns._ID,
+                FileColumns.MEDIA_TYPE};
+        final String selection = MediaColumns.DATA + "=?";
+        final String[] selectionArgs = new String[]{path};
+        final String ownerPackageName;
+        final int id;
+        final int mediaType;
+        // Query as MediaProvider as non-RES apps will result in FileNotFoundException.
+        // Note: The caller uid already has passed permission checks to access this file.
+        try (Cursor c = queryForSingleItemAsMediaProvider(contentUri, projection, selection,
+                selectionArgs, null)) {
+            c.moveToFirst();
+            ownerPackageName = c.getString(0);
+            id = c.getInt(1);
+            mediaType = c.getInt(2);
+        } catch (FileNotFoundException e) {
+            // Ideally, this shouldn't happen unless the file was deleted after we checked its
+            // existence and before we get to the redaction logic here. In this case we throw
+            // and fail the operation and FuseDaemon should handle this and fail the whole open
+            // operation gracefully.
+            throw new FileNotFoundException(
+                    path + " not found while calculating redaction ranges: " + e.getMessage());
+        }
+
+        final boolean callerIsOwner = Objects.equals(getCallingPackageOrSelf(), ownerPackageName);
+
+        // Do not redact if the caller is the owner
+        if (callerIsOwner) {
+            return false;
+        }
+
+        // Do not redact if the caller has write uri permission granted on the file.
+        final Uri fileUri = ContentUris.withAppendedId(contentUri, id);
+        boolean callerHasWriteUriPermission = getContext().checkUriPermission(fileUri,
+                mCallingIdentity.get().pid, mCallingIdentity.get().uid,
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PERMISSION_GRANTED;
+        if (callerHasWriteUriPermission) {
+            return false;
+        }
+        // Check if the caller has write access to other uri formats for the same file.
+        callerHasWriteUriPermission = getOtherUriGrantsForPath(path, mediaType,
+                Long.toString(id), /* forWrite */ true) != null;
+        return !callerHasWriteUriPermission;
     }
 
     /**
@@ -12494,6 +12781,13 @@ public class MediaProvider extends ContentProvider {
                 return OsConstants.EPERM;
             }
 
+            // Block creating files in .trash-storage via FUSE directly to prevent
+            // bypassing Trash API.
+            if (Flags.enableTrashAndRestoreByFilePathApi() && FileUtils.isPathInTrashDirectory(
+                    path)) {
+                return OsConstants.EPERM;
+            }
+
             if (shouldBypassDatabaseAndSetDirtyForFuse(uid, path)) {
                 if (path.endsWith("/.nomedia")) {
                     File parent = new File(path).getParentFile();
@@ -12704,6 +12998,16 @@ public class MediaProvider extends ContentProvider {
             if ("/storage/emulated".equals(path)) {
                 return OsConstants.EPERM;
             }
+
+            // Block direct creation or modification in .trash-storage via FUSE to prevent
+            // bypassing Trash API.
+            if (Flags.enableTrashAndRestoreByFilePathApi()
+                    && FileUtils.isPathInTrashDirectory(path)
+                    && (accessType == DIRECTORY_ACCESS_FOR_CREATE
+                    || accessType == DIRECTORY_ACCESS_FOR_WRITE)) {
+                return OsConstants.EPERM;
+            }
+
             if (isPrivatePackagePathNotAccessibleByCaller(path)) {
                 Log.e(TAG, "Can't access another app's external directory!");
                 return OsConstants.ENOENT;
@@ -12937,6 +13241,7 @@ public class MediaProvider extends ContentProvider {
             case IMAGES_MEDIA_ID:
             case FILES_ID:
             case DOWNLOADS_ID:
+            case AUDIO_PLAYLISTS_ID:
                 final long id = ContentUris.parseId(uri);
                 if (mCallingIdentity.get().isOwned(id)) {
                     return true;
@@ -12958,6 +13263,11 @@ public class MediaProvider extends ContentProvider {
             case AUDIO_ARTISTS:
             case AUDIO_GENRES:
             case AUDIO_PLAYLISTS:
+            case AUDIO_GENRES_ALL_MEMBERS:
+            case AUDIO_GENRES_ID_MEMBERS:
+            case AUDIO_PLAYLISTS_ID_MEMBERS:
+            case AUDIO_ARTISTS_ID_ALBUMS:
+            case AUDIO_MEDIA_ID_GENRES:
                 return false;
             default:
                 // continue below
@@ -13410,6 +13720,27 @@ public class MediaProvider extends ContentProvider {
         synchronized (mAttachedVolumes) {
             return mAttachedVolumes.contains(volume);
         }
+    }
+
+    /**
+     * Checks if a volume with the given name is currently attached.
+     *
+     * @param volumeName The name of the volume to check.
+     * @return {@code true} if the volume is attached, {@code false} otherwise.
+     */
+    public boolean isVolumeAttached(String volumeName) {
+        if (volumeName == null) {
+            return false;
+        }
+
+        synchronized (mAttachedVolumes) {
+            for (int i = 0; i < mAttachedVolumes.size(); i++) {
+                if (Objects.equals(mAttachedVolumes.valueAt(i).getName(), volumeName)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public void detachVolume(MediaVolume volume) {
@@ -13914,14 +14245,7 @@ public class MediaProvider extends ContentProvider {
             return false;
         }
 
-        return isCallingPackageTargetSdkVersionGreaterThanB();
-    }
-
-    @VisibleForTesting
-    protected boolean isCallingPackageTargetSdkVersionGreaterThanB() {
-        // If the calling app's target SDK version is greater than Baklava (API 36)
-        return getCallingPackageTargetSdkVersion() > Build.VERSION_CODES.BAKLAVA
-                && CompatChanges.isChangeEnabled(TRASH_BEHAVIOR_CHANGE);
+        return CompatChanges.isChangeEnabled(TRASH_BEHAVIOR_CHANGE, mCallingIdentity.get().uid);
     }
 
     /**
@@ -13941,5 +14265,9 @@ public class MediaProvider extends ContentProvider {
 
     protected DatabaseBackupAndRecovery createDatabaseBackupAndRecovery() {
         return new DatabaseBackupAndRecovery(mConfigStore, mVolumeCache);
+    }
+
+    protected BackupExecutor createBackupExecutor(Context context, DatabaseHelper databaseHelper) {
+        return new BackupExecutor(context, databaseHelper);
     }
 }

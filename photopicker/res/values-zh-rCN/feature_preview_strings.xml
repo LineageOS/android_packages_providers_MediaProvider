@@ -19,7 +19,7 @@
     xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <string name="photopicker_select_button_label" msgid="8663207309796656185">"全选 (<xliff:g id="COUNT">%1$s</xliff:g>)"</string>
     <string name="photopicker_select_current_button_label" msgid="5328497370795781055">"选择"</string>
-    <string name="photopicker_deselect_button_label" msgid="4730476375060939835">"全不选 (<xliff:g id="COUNT">%1$s</xliff:g>)"</string>
+    <string name="photopicker_deselect_button_label" msgid="4730476375060939835">"取消全选 (<xliff:g id="COUNT">%1$s</xliff:g>)"</string>
     <string name="photopicker_preview_button_label" msgid="3567318300811305531">"预览"</string>
     <string name="photopicker_preview_dialog_error_title" msgid="3285599941790002206">"播放视频时遇到问题"</string>
     <string name="photopicker_preview_dialog_error_message" msgid="1945612118302563356">"请检查互联网连接，然后重试"</string>
@@ -30,4 +30,8 @@
     <string name="photopicker_video_mute_button_description" msgid="982357994508317757">"静音"</string>
     <string name="photopicker_video_unmute_button_description" msgid="8194626942498103715">"取消静音"</string>
     <string name="pohtopicker_horizontal_pager_description" msgid="7701816075322699545">"第 <xliff:g id="PAGE_NUMBER">%1$s</xliff:g> 页，共 <xliff:g id="TOTAL_PAGES">%2$s</xliff:g> 页"</string>
+    <string name="photopicker_preview_menu_use_supported_format" msgid="2016139890794638441">"使用支持的格式"</string>
+    <string name="photopicker_preview_menu_use_supported_format_on" msgid="8777116247241711090">"“使用支持的格式”已开启"</string>
+    <string name="photopicker_preview_menu_use_supported_format_off" msgid="2613687888046766779">"“使用支持的格式”已关闭"</string>
+    <string name="photopicker_preview_overflow_menu_description" msgid="4808629246493722363">"更多选项"</string>
 </resources>

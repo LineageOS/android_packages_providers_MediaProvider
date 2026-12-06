@@ -41,7 +41,6 @@ import com.android.providers.media.DatabaseHelper;
 import com.android.providers.media.flags.Flags;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.util.ArrayList;
 
 /**
@@ -126,8 +125,10 @@ public class LocationMetadataUtils {
             String orderByClause = FileColumns._ID + " DESC ";
             try (Cursor c = db.query(Files.TABLE, new String[]{FileColumns._ID}, null, null, null,
                     null, orderByClause, /* limit */ "1")) {
-                c.moveToFirst();
-                return c.getLong(0);
+                if (c.moveToFirst()) {
+                    return c.getLong(0);
+                }
+                return 0L;
             }
         });
 
@@ -195,8 +196,8 @@ public class LocationMetadataUtils {
         int evaluatedRows = 0;
         for (FileInfo fileToUpdate : filesToUpdate) {
             File file = new File(fileToUpdate.mFilepath);
-            try (FileInputStream is = new FileInputStream(file)) {
-                final ExifInterface exif = new ExifInterface(is);
+            try {
+                final ExifInterface exif = new ExifInterface(file);
                 float[] locationCoordinates = new float[2];
                 if (exif.getLatLong(locationCoordinates)) {
                     ContentValues values = new ContentValues();
@@ -207,6 +208,9 @@ public class LocationMetadataUtils {
                     db.update(Files.TABLE, values, selection, null);
                 }
                 evaluatedRows++;
+            } catch (OutOfMemoryError e) {
+                Log.e(TAG, "OutOfMemoryError while parsing EXIF for file: "
+                        + fileToUpdate.mFilepath, e);
             } catch (Exception e) {
                 Log.e(TAG, "Couldn't update location metadata for " + fileToUpdate.mId, e);
             } finally {

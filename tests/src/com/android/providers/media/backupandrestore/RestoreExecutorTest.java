@@ -35,7 +35,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
-import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.MediaStore;
 
@@ -64,7 +63,6 @@ import java.util.HashMap;
 import java.util.Map;
 
 @RunWith(AndroidJUnit4.class)
-@EnableFlags({com.android.providers.media.flags.Flags.FLAG_ENABLE_BACKUP_AND_RESTORE})
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.BAKLAVA)
 public final class RestoreExecutorTest {
 
@@ -114,7 +112,7 @@ public final class RestoreExecutorTest {
         if (!new File(mLevelDbPath).exists()) {
             new File(mLevelDbPath).mkdirs();
         }
-        LevelDBInstance levelDBInstance = LevelDBManager.getInstance(mLevelDbPath);
+        LevelDBInstance levelDBInstance = LevelDBManager.getInstance(mLevelDbPath).get();
         // Stage image file
         File testImageFile = new File(mDownloadsDir,
                 "a_" + SystemClock.elapsedRealtimeNanos() + ".jpg");
@@ -142,7 +140,7 @@ public final class RestoreExecutorTest {
         if (!new File(levelDbPath).exists()) {
             new File(levelDbPath).mkdirs();
         }
-        LevelDBInstance levelDBInstance = LevelDBManager.getInstance(levelDbPath);
+        LevelDBInstance levelDBInstance = LevelDBManager.getInstance(levelDbPath).get();
         // Stage video file
         File testVideoFile = new File(mDownloadsDir,
                 "b_" + SystemClock.elapsedRealtimeNanos() + ".mp4");
@@ -170,7 +168,7 @@ public final class RestoreExecutorTest {
         if (!new File(levelDbPath).exists()) {
             new File(levelDbPath).mkdirs();
         }
-        LevelDBInstance levelDBInstance = LevelDBManager.getInstance(levelDbPath);
+        LevelDBInstance levelDBInstance = LevelDBManager.getInstance(levelDbPath).get();
         // Stage audio file
         File testAudioFile = new File(mDownloadsDir,
                 "c_" + SystemClock.elapsedRealtimeNanos() + ".mp3");
@@ -311,7 +309,8 @@ public final class RestoreExecutorTest {
                         MediaStore.Images.ImageColumns.EXPOSURE_TIME,
                         MediaStore.Images.ImageColumns.SCENE_CAPTURE_TYPE,
                         MediaStore.Files.FileColumns.IS_FAVORITE,
-                        MediaStore.Files.FileColumns.OWNER_PACKAGE_NAME},
+                        MediaStore.Files.FileColumns.OWNER_PACKAGE_NAME,
+                        MediaStore.Files.FileColumns.DATE_ADDED},
                 bundle, null)) {
             assertThat(c).isNotNull();
             assertThat(c.getCount()).isEqualTo(1);
@@ -336,6 +335,8 @@ public final class RestoreExecutorTest {
                     .isEqualTo(1);
             assertThat(c.getString(c.getColumnIndex(
                     MediaStore.Files.FileColumns.OWNER_PACKAGE_NAME))).isEqualTo("com.hello.image");
+            assertThat(c.getLong(c.getColumnIndex(
+                    MediaStore.Files.FileColumns.DATE_ADDED))).isEqualTo(1234567890L);
         }
     }
 
@@ -393,6 +394,7 @@ public final class RestoreExecutorTest {
         values.put(MediaStore.Images.ImageColumns.EXPOSURE_TIME, "20");
         values.put(MediaStore.Images.ImageColumns.SCENE_CAPTURE_TYPE, "2");
         values.put(MediaStore.Files.FileColumns.IS_FAVORITE, "1");
+        values.put(MediaStore.Files.FileColumns.DATE_ADDED, "1234567890");
         assertThat(levelDBInstance.insert(
                 new LevelDBEntry(testFile.getAbsolutePath(),
                         createSerialisedValue(values))).isSuccess()).isTrue();

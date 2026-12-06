@@ -40,7 +40,6 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.times;
@@ -51,10 +50,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Resources;
 import android.os.Bundle;
-import android.platform.test.annotations.RequiresFlagsDisabled;
-import android.platform.test.annotations.RequiresFlagsEnabled;
-import android.platform.test.flag.junit.CheckFlagsRule;
-import android.platform.test.flag.junit.DeviceFlagsValueProvider;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.ExistingWorkPolicy;
@@ -77,6 +75,7 @@ import com.android.providers.media.photopicker.v2.model.MediaSetsSyncRequestPara
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -94,7 +93,7 @@ import java.util.concurrent.TimeUnit;
 
 public class PickerSyncManagerTest {
     @Rule
-    public final CheckFlagsRule mCheckFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule();
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     private PickerSyncManager mPickerSyncManager;
     private TestConfigStore mConfigStore;
@@ -129,6 +128,11 @@ public class PickerSyncManagerTest {
         doReturn(listenableFuture).when(mMockWorkManager).getWorkInfosByTag(anyString());
     }
 
+    @After
+    public void tearDown() {
+        SyncTrackerRegistry.clearAllSyncTrackers();
+    }
+
 
     @Test
     public void testScheduleEndlessWorker() {
@@ -147,7 +151,7 @@ public class PickerSyncManagerTest {
     }
 
     @Test
-    @RequiresFlagsDisabled(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
+    @DisableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     public void testSchedulePeriodicSyncs() {
         setupPickerSyncManager(/* schedulePeriodicSyncs */ true);
 
@@ -157,9 +161,8 @@ public class PickerSyncManagerTest {
                         mPeriodicWorkRequestArgumentCaptor.capture());
 
         final PeriodicWorkRequest periodicWorkRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(0);
-        assertThat(periodicWorkRequest.getWorkSpec().workerClassName)
-                .isEqualTo(ProactiveSyncWorker.class.getName());
+                getPeriodicWorkRequestByClassName(ProactiveSyncWorker.class.getName());
+        assertThat(periodicWorkRequest).isNotNull();
         assertThat(periodicWorkRequest.getWorkSpec().expedited).isFalse();
         assertThat(periodicWorkRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(periodicWorkRequest.getWorkSpec().id).isNotNull();
@@ -170,33 +173,29 @@ public class PickerSyncManagerTest {
                 .isEqualTo(SYNC_LOCAL_AND_CLOUD);
 
         final PeriodicWorkRequest periodicResetRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(1);
-        assertThat(periodicResetRequest.getWorkSpec().workerClassName)
-                .isEqualTo(MediaResetWorker.class.getName());
+                getPeriodicWorkRequestByClassName(PickerDatabaseResetWorker.class.getName());
+        assertThat(periodicResetRequest).isNotNull();
         assertThat(periodicResetRequest.getWorkSpec().expedited).isFalse();
         assertThat(periodicResetRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(periodicResetRequest.getWorkSpec().id).isNotNull();
         assertThat(periodicResetRequest.getWorkSpec().constraints.requiresCharging()).isTrue();
         assertThat(periodicResetRequest.getWorkSpec().constraints.requiresDeviceIdle()).isTrue();
-        assertThat(periodicResetRequest.getWorkSpec().input
-                .getInt(SYNC_WORKER_INPUT_SYNC_SOURCE, -1))
-                .isEqualTo(SYNC_LOCAL_AND_CLOUD);
     }
 
     @Test
-    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
+    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     public void testSchedulePeriodicSyncsWithSearchEnabled() {
         setupPickerSyncManager(/* schedulePeriodicSyncs */ true);
 
         verify(mMockWorkManager, times(3))
-                .enqueueUniquePeriodicWork(anyString(),
+                .enqueueUniquePeriodicWork(
+                        anyString(),
                         any(),
                         mPeriodicWorkRequestArgumentCaptor.capture());
 
         final PeriodicWorkRequest periodicWorkRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(0);
-        assertThat(periodicWorkRequest.getWorkSpec().workerClassName)
-                .isEqualTo(ProactiveSyncWorker.class.getName());
+                getPeriodicWorkRequestByClassName(ProactiveSyncWorker.class.getName());
+        assertThat(periodicWorkRequest).isNotNull();
         assertThat(periodicWorkRequest.getWorkSpec().expedited).isFalse();
         assertThat(periodicWorkRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(periodicWorkRequest.getWorkSpec().id).isNotNull();
@@ -207,22 +206,17 @@ public class PickerSyncManagerTest {
                 .isEqualTo(SYNC_LOCAL_AND_CLOUD);
 
         final PeriodicWorkRequest periodicResetRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(1);
-        assertThat(periodicResetRequest.getWorkSpec().workerClassName)
-                .isEqualTo(MediaResetWorker.class.getName());
+                getPeriodicWorkRequestByClassName(PickerDatabaseResetWorker.class.getName());
+        assertThat(periodicResetRequest).isNotNull();
         assertThat(periodicResetRequest.getWorkSpec().expedited).isFalse();
         assertThat(periodicResetRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(periodicResetRequest.getWorkSpec().id).isNotNull();
         assertThat(periodicResetRequest.getWorkSpec().constraints.requiresCharging()).isTrue();
         assertThat(periodicResetRequest.getWorkSpec().constraints.requiresDeviceIdle()).isTrue();
-        assertThat(periodicResetRequest.getWorkSpec().input
-                .getInt(SYNC_WORKER_INPUT_SYNC_SOURCE, -1))
-                .isEqualTo(SYNC_LOCAL_AND_CLOUD);
 
         final PeriodicWorkRequest searchSuggestionsResetRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(2);
-        assertThat(searchSuggestionsResetRequest.getWorkSpec().workerClassName)
-                .isEqualTo(SearchResetWorker.class.getName());
+                getPeriodicWorkRequestByClassName(SearchResetWorker.class.getName());
+        assertThat(searchSuggestionsResetRequest).isNotNull();
         assertThat(searchSuggestionsResetRequest.getWorkSpec().expedited).isFalse();
         assertThat(searchSuggestionsResetRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(searchSuggestionsResetRequest.getWorkSpec().id).isNotNull();
@@ -236,34 +230,29 @@ public class PickerSyncManagerTest {
     }
 
     @Test
-    @RequiresFlagsDisabled(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
+    @DisableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     public void testPeriodicWorkIsScheduledOnDeviceConfigChanges() {
 
         mConfigStore.disableCloudMediaFeature();
 
         setupPickerSyncManager(true);
 
-        // Ensure no syncs have been scheduled yet.
-        verify(mMockWorkManager, times(0))
-                .enqueueUniquePeriodicWork(anyString(),
-                        any(),
-                        mPeriodicWorkRequestArgumentCaptor.capture());
+        clearInvocations(mMockWorkManager);
 
         mConfigStore.enableCloudMediaFeatureAndSetAllowedCloudProviderPackages(
                 "com.hooli.some.cloud.provider");
 
         waitForIdle();
 
-        // Ensure the media and album reset syncs are now scheduled.
-        verify(mMockWorkManager, atLeast(2))
+        // Ensure the media and database reset syncs are now scheduled.
+        verify(mMockWorkManager, times(2))
                 .enqueueUniquePeriodicWork(anyString(),
                         any(),
                         mPeriodicWorkRequestArgumentCaptor.capture());
 
         final PeriodicWorkRequest periodicWorkRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(0);
-        assertThat(periodicWorkRequest.getWorkSpec().workerClassName)
-                .isEqualTo(ProactiveSyncWorker.class.getName());
+                getPeriodicWorkRequestByClassName(ProactiveSyncWorker.class.getName());
+        assertThat(periodicWorkRequest).isNotNull();
         assertThat(periodicWorkRequest.getWorkSpec().expedited).isFalse();
         assertThat(periodicWorkRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(periodicWorkRequest.getWorkSpec().id).isNotNull();
@@ -274,41 +263,30 @@ public class PickerSyncManagerTest {
                 .isEqualTo(SYNC_LOCAL_AND_CLOUD);
 
         final PeriodicWorkRequest periodicResetRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(1);
-        assertThat(periodicResetRequest.getWorkSpec().workerClassName)
-                .isEqualTo(MediaResetWorker.class.getName());
+                getPeriodicWorkRequestByClassName(PickerDatabaseResetWorker.class.getName());
+        assertThat(periodicResetRequest).isNotNull();
         assertThat(periodicResetRequest.getWorkSpec().expedited).isFalse();
         assertThat(periodicResetRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(periodicResetRequest.getWorkSpec().id).isNotNull();
         assertThat(periodicResetRequest.getWorkSpec().constraints.requiresCharging()).isTrue();
         assertThat(periodicResetRequest.getWorkSpec().constraints.requiresDeviceIdle()).isTrue();
-        assertThat(periodicResetRequest.getWorkSpec().input
-                .getInt(SYNC_WORKER_INPUT_SYNC_SOURCE, -1))
-                .isEqualTo(SYNC_LOCAL_AND_CLOUD);
 
         clearInvocations(mMockWorkManager);
 
         mConfigStore.disableCloudMediaFeature();
         waitForIdle();
 
-        // There should be 3 invocations, one for cancelling proactive media syncs,
-        // the other for albums reset and search reset syncs.
         verify(mMockWorkManager, times(3)).cancelUniqueWork(anyString());
     }
 
     @Test
-    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
+    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     public void testOnDeviceConfigChangesWithSearchEnabled() {
 
         mConfigStore.disableCloudMediaFeature();
 
         setupPickerSyncManager(true);
 
-        // Ensure only search sync is scheduled
-        verify(mMockWorkManager, times(1))
-                .enqueueUniquePeriodicWork(anyString(),
-                        any(),
-                        mPeriodicWorkRequestArgumentCaptor.capture());
         clearInvocations(mMockWorkManager);
 
         mConfigStore.enableCloudMediaFeatureAndSetAllowedCloudProviderPackages(
@@ -316,16 +294,15 @@ public class PickerSyncManagerTest {
 
         waitForIdle();
 
-        // Ensure the media and album reset syncs are now scheduled.
+        // Ensure the media and database reset syncs are now scheduled.
         verify(mMockWorkManager, times(3))
                 .enqueueUniquePeriodicWork(anyString(),
                         any(),
                         mPeriodicWorkRequestArgumentCaptor.capture());
 
         final PeriodicWorkRequest periodicWorkRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(1);
-        assertThat(periodicWorkRequest.getWorkSpec().workerClassName)
-                .isEqualTo(ProactiveSyncWorker.class.getName());
+                getPeriodicWorkRequestByClassName(ProactiveSyncWorker.class.getName());
+        assertThat(periodicWorkRequest).isNotNull();
         assertThat(periodicWorkRequest.getWorkSpec().expedited).isFalse();
         assertThat(periodicWorkRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(periodicWorkRequest.getWorkSpec().id).isNotNull();
@@ -336,25 +313,19 @@ public class PickerSyncManagerTest {
                 .isEqualTo(SYNC_LOCAL_AND_CLOUD);
 
         final PeriodicWorkRequest periodicResetRequest =
-                mPeriodicWorkRequestArgumentCaptor.getAllValues().get(2);
-        assertThat(periodicResetRequest.getWorkSpec().workerClassName)
-                .isEqualTo(MediaResetWorker.class.getName());
+                getPeriodicWorkRequestByClassName(PickerDatabaseResetWorker.class.getName());
+        assertThat(periodicResetRequest).isNotNull();
         assertThat(periodicResetRequest.getWorkSpec().expedited).isFalse();
         assertThat(periodicResetRequest.getWorkSpec().isPeriodic()).isTrue();
         assertThat(periodicResetRequest.getWorkSpec().id).isNotNull();
         assertThat(periodicResetRequest.getWorkSpec().constraints.requiresCharging()).isTrue();
         assertThat(periodicResetRequest.getWorkSpec().constraints.requiresDeviceIdle()).isTrue();
-        assertThat(periodicResetRequest.getWorkSpec().input
-                .getInt(SYNC_WORKER_INPUT_SYNC_SOURCE, -1))
-                .isEqualTo(SYNC_LOCAL_AND_CLOUD);
 
         clearInvocations(mMockWorkManager);
 
         mConfigStore.disableCloudMediaFeature();
         waitForIdle();
 
-        // There should be 2 invocations, one for cancelling proactive media syncs,
-        // the other for albums reset.
         verify(mMockWorkManager, times(2)).cancelUniqueWork(anyString());
     }
 
@@ -454,7 +425,11 @@ public class PickerSyncManagerTest {
                 mOneTimeWorkRequestArgumentCaptor.getAllValues();
         assertThat(workRequestList.size()).isEqualTo(2);
 
-        // work request 0 is for grants sync, so use request number 1 for local syncs.
+        // work request 0 is for grants sync.
+        WorkRequest grantsWorkRequest = workRequestList.get(0);
+        assertThat(grantsWorkRequest.getWorkSpec().expedited).isFalse();
+
+        // work request 1 is for local syncs.
         WorkRequest workRequest = workRequestList.get(1);
         assertThat(workRequest.getWorkSpec().workerClassName)
                 .isEqualTo(ImmediateSyncWorker.class.getName());
@@ -483,7 +458,11 @@ public class PickerSyncManagerTest {
                 mOneTimeWorkRequestArgumentCaptor.getAllValues();
         assertThat(workRequestList.size()).isEqualTo(3);
 
-        // work request 0 is for grants sync, 1 for local syncs and 2 for cloud syncs.
+        // work request 0 is for grants sync.
+        WorkRequest grantsWorkRequest = workRequestList.get(0);
+        assertThat(grantsWorkRequest.getWorkSpec().expedited).isFalse();
+
+        // work request 1 is for local syncs and 2 for cloud syncs.
 
         WorkRequest localWorkRequest = workRequestList.get(1);
         assertThat(localWorkRequest.getWorkSpec().workerClassName)
@@ -1089,5 +1068,14 @@ public class PickerSyncManagerTest {
                     mConfigStore, /* periodicSyncInitialDelay */ 0L);
         }
         waitForIdle();
+    }
+
+    private PeriodicWorkRequest getPeriodicWorkRequestByClassName(String className) {
+        for (PeriodicWorkRequest request : mPeriodicWorkRequestArgumentCaptor.getAllValues()) {
+            if (className.equals(request.getWorkSpec().workerClassName)) {
+                return request;
+            }
+        }
+        return null;
     }
 }

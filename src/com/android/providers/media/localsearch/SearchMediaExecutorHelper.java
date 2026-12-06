@@ -41,6 +41,7 @@ import com.android.providers.media.appsearch.AppSearchDbManager;
 import com.android.providers.media.appsearch.MediaItem;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -55,11 +56,13 @@ public final class SearchMediaExecutorHelper {
     static final int BUFFER_SIZE = 1;
     /** The default upper bound for score. */
     static final double MAX_SCORE = Double.MAX_VALUE;
+    /** The default upper bound for file id. */
+    static final long MAX_FILE_ID = Long.MAX_VALUE;
     static final String SEPARATOR = "_";
 
     /** The default upper bound for date taken in milliseconds. */
     private static final long MAX_DATE_TAKEN_MILLIS = Long.MAX_VALUE;
-    private static final double SEMANTIC_SEARCH_THRESHOLD = 0.7;
+    private static final double SEMANTIC_SEARCH_THRESHOLD = 0.4;
 
     private static final String OR_CONNECTOR = " OR ";
     private static final String AND_CONNECTOR = " AND ";
@@ -89,6 +92,7 @@ public final class SearchMediaExecutorHelper {
         SearchSpec.Builder searchSpecBuilder = new SearchSpec.Builder();
         addDefaultSearchFilters(searchSpecBuilder);
         addPageSizeFilters(searchSpecBuilder, searchParams);
+        addProjections(searchSpecBuilder);
         if (queryEmbedding.isPresent()) {
             addQueryEmbedding(searchSpecBuilder, queryEmbedding.get());
         }
@@ -104,14 +108,14 @@ public final class SearchMediaExecutorHelper {
      * <ul>
      *   <li>EXTRA_SORT_BY_RELEVANCE:
      *       <pre>{@code
-     *(cat OR semanticSearch(getEmbeddingParameter(0), 0.7, 1.0))
-     *AND (mediaType == 1 OR mediaType == 2) AND (dirty == 0)
+     *((cat) OR semanticSearch(getEmbeddingParameter(0), 0.47, 1.0))
+     *AND (mediaType == 1 OR mediaType == 2) AND (dirty == 0) AND (fileId > 0)
      *       }</pre>
      *   <li>EXTRA_SORT_BY_TIME:
      *       <pre>{@code
-     *(cat OR semanticSearch(getEmbeddingParameter(0), 0.7, 1.0)) AND
-     *(dateTaken <= 10129) AND  (mediaType == 1 OR mediaType == 2) AND
-     *(dirty == 0)
+     *((cat) OR semanticSearch(getEmbeddingParameter(0), 0.47, 1.0)) AND
+     *((dateTaken < 10129) OR (dateTaken == 10129 AND fileId <= 30465)) AND
+     *(mediaType == 1 OR mediaType == 2) AND (dirty == 0) AND (fileId > 0)
      *       }</pre>
      * </ul>
      */
@@ -119,8 +123,9 @@ public final class SearchMediaExecutorHelper {
     static String createAppSearchQueryString(@NonNull String searchText,
             @NonNull Bundle searchParams, Optional<EmbeddingVector> embeddingVector) {
         StringBuilder builder = new StringBuilder();
-        builder.append("(");
+        builder.append("((");
         builder.append(searchText);
+        builder.append(")");
 
         if (embeddingVector.isPresent()) {
             builder.append(OR_CONNECTOR);
@@ -140,6 +145,7 @@ public final class SearchMediaExecutorHelper {
 
         addMediaTypeFilter(builder, searchParams);
         addDirtyFilter(builder);
+        excludeSafetyAnchorsInSearchResults(builder);
         return builder.toString();
     }
 
@@ -147,16 +153,20 @@ public final class SearchMediaExecutorHelper {
         String pageToken = searchParams.getString(EXTRA_NEXT_PAGE_TOKEN, null);
 
         long maxDateTaken = MAX_DATE_TAKEN_MILLIS;
+        long maxFileId = MAX_FILE_ID;
         if (pageToken != null) {
             try {
-                maxDateTaken = Long.parseLong(pageToken);
-            } catch (NumberFormatException e) {
+                String[] parts = pageToken.split(SEPARATOR);
+                maxDateTaken = Long.parseLong(parts[0]);
+                maxFileId = Long.parseLong(parts[1]);
+            } catch (Exception e) {
                 throw new IllegalArgumentException("Invalid page token format: " + pageToken, e);
             }
         }
 
-        String queryExpression = "(" + MediaItem.PROPERTY_DATE_TAKEN + " <= " + maxDateTaken + ")";
-
+        String queryExpression = "((" + MediaItem.PROPERTY_DATE_TAKEN + " < " + maxDateTaken + ")"
+                + OR_CONNECTOR + "(" + MediaItem.PROPERTY_DATE_TAKEN + " == " + maxDateTaken
+                + AND_CONNECTOR + MediaItem.PROPERTY_FILE_ID + " <= " + maxFileId + "))";
         builder.append(AND_CONNECTOR);
         builder.append(queryExpression);
     }
@@ -168,6 +178,14 @@ public final class SearchMediaExecutorHelper {
         searchSpecBuilder.setListFilterQueryLanguageEnabled(true);
         searchSpecBuilder.setNumericSearchEnabled(true);
         searchSpecBuilder.setScorablePropertyRankingEnabled(true);
+    }
+
+    private static void addProjections(SearchSpec.Builder searchSpecBuilder) {
+        searchSpecBuilder.addProjection(MediaItem.SCHEMA_TYPE, List.of(
+                MediaItem.PROPERTY_FILE_ID,
+                MediaItem.PROPERTY_DATE_TAKEN,
+                MediaItem.PROPERTY_MEDIA_TYPE
+        ));
     }
 
     private static void addQueryEmbedding(SearchSpec.Builder searchSpecBuilder,
@@ -229,5 +247,15 @@ public final class SearchMediaExecutorHelper {
         long pageSize = searchParams.getLong(EXTRA_SEARCH_RESULTS_PAGE_SIZE, DEFAULT_PAGE_SIZE);
         int resultsCount = (int) (pageSize + BUFFER_SIZE);
         searchSpecBuilder.setResultCountPerPage(resultsCount);
+    }
+
+    /**
+     * Appends a filter to exclude safety anchors with negative fileId values.
+     */
+    private static void excludeSafetyAnchorsInSearchResults(StringBuilder builder) {
+        builder.append(AND_CONNECTOR)
+                .append("(")
+                .append(MediaItem.PROPERTY_FILE_ID)
+                .append(" > 0)");
     }
 }

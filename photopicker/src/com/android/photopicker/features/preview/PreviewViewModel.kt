@@ -45,7 +45,9 @@ import com.android.photopicker.core.events.Telemetry
 import com.android.photopicker.core.features.FeatureToken
 import com.android.photopicker.core.selection.GrantsAwareSelectionImpl
 import com.android.photopicker.core.selection.Selection
+import com.android.photopicker.core.selection.SelectionModifiedResult.FAILURE_SELECTION_BATCH_SIZE_LIMIT_EXCEEDED
 import com.android.photopicker.core.selection.SelectionModifiedResult.FAILURE_SELECTION_LIMIT_EXCEEDED
+import com.android.photopicker.core.selection.SelectionModifiedResult.SUCCESS
 import com.android.photopicker.core.selection.SelectionStrategy
 import com.android.photopicker.core.user.UserMonitor
 import com.android.photopicker.data.DataService
@@ -57,6 +59,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
@@ -115,6 +118,12 @@ constructor(
 
     val deselectionSnapshot = MutableStateFlow<Set<Media>>(emptySet())
 
+    private val _currentMedia = MutableStateFlow<Media?>(null)
+    val currentMedia: StateFlow<Media?> = _currentMedia
+
+    // Track HEIF/HEIC images the user has opted to transcode to JPEG.
+    val imagesToTranscode: StateFlow<Set<Media>> = selection.imagesToTranscode
+
     init {
         // The snapshot is taken once when the ViewModel is first created
         takeNewSelectionSnapshot()
@@ -130,24 +139,75 @@ constructor(
     }
 
     /**
+     * Updates the currently visible media item in the preview screen pager. This is used to
+     * synchronize the active pager item with slot-based overlay menus.
+     */
+    fun setCurrentMedia(media: Media?) {
+        _currentMedia.value = media
+    }
+
+    /**
+     * Toggles whether to transcode the given media item to a widely supported format.
+     *
+     * @param media The [Media] item whose transcoding preference should be toggled.
+     */
+    fun toggleImageTranscoding(media: Media) {
+        if (configManager.configuration.value.flags.ENABLE_PICKER_HEIF_IMAGE_TRANSCODING) {
+            scope.launch { selection.toggleImageTranscoding(media) }
+        }
+    }
+
+    /**
      * Toggle the media item into the current session's selection.
      *
      * @param media
      */
-    fun toggleInSelection(media: Media, onSelectionLimitExceeded: () -> Unit) {
+    fun toggleInSelection(
+        media: Media,
+        onSuccess: () -> Unit = {},
+        onSelectionLimitExceeded: () -> Unit = {},
+        onBatchSizeLimitExceeded: () -> Unit = {},
+    ) {
         scope.launch {
             val result = selection.toggle(item = media)
-            if (result == FAILURE_SELECTION_LIMIT_EXCEEDED) {
-                onSelectionLimitExceeded()
+            when (result) {
+                SUCCESS -> {
+                    events.dispatch(Event.DismissSnackbar(FeatureToken.PREVIEW.token))
+                    onSuccess()
+                }
+                FAILURE_SELECTION_LIMIT_EXCEEDED -> {
+                    events.dispatch(Event.DismissSnackbar(FeatureToken.PREVIEW.token))
+                    onSelectionLimitExceeded()
+                }
+                FAILURE_SELECTION_BATCH_SIZE_LIMIT_EXCEEDED -> {
+                    events.dispatch(Event.DismissSnackbar(FeatureToken.PREVIEW.token))
+                    onBatchSizeLimitExceeded()
+                }
             }
         }
     }
 
-    fun toggleInSelection(media: Collection<Media>, onSelectionLimitExceeded: () -> Unit) {
+    fun toggleInSelection(
+        media: Collection<Media>,
+        onSuccess: () -> Unit = {},
+        onSelectionLimitExceeded: () -> Unit = {},
+        onBatchSizeLimitExceeded: () -> Unit = {},
+    ) {
         scope.launch {
             val result = selection.toggleAll(media)
-            if (result == FAILURE_SELECTION_LIMIT_EXCEEDED) {
-                onSelectionLimitExceeded()
+            when (result) {
+                SUCCESS -> {
+                    events.dispatch(Event.DismissSnackbar(FeatureToken.PREVIEW.token))
+                    onSuccess()
+                }
+                FAILURE_SELECTION_LIMIT_EXCEEDED -> {
+                    events.dispatch(Event.DismissSnackbar(FeatureToken.PREVIEW.token))
+                    onSelectionLimitExceeded()
+                }
+                FAILURE_SELECTION_BATCH_SIZE_LIMIT_EXCEEDED -> {
+                    events.dispatch(Event.DismissSnackbar(FeatureToken.PREVIEW.token))
+                    onBatchSizeLimitExceeded()
+                }
             }
         }
     }

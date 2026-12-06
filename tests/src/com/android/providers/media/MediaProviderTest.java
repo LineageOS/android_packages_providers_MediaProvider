@@ -577,6 +577,20 @@ public class MediaProviderTest {
     }
 
     @Test
+    public void testCheckUriPermission_blockedUris() throws Exception {
+        final Uri genresAllMembersUri = MediaStore.Audio.Genres.Members.getContentUri(
+                MediaStore.VOLUME_EXTERNAL_PRIMARY, /* genreId */ 1);
+        assertEquals(PackageManager.PERMISSION_DENIED,
+                sIsolatedResolver.checkUriPermission(genresAllMembersUri,
+                        android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION));
+
+        final Uri broadMembersUri = Uri.parse("content://media/external/audio/genres/all/members");
+        assertEquals(PackageManager.PERMISSION_DENIED,
+                sIsolatedResolver.checkUriPermission(broadMembersUri, android.os.Process.myUid(),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION));
+    }
+
+    @Test
     public void testTrashLongFileNameItemHasTrimmedFileName() throws Exception {
         testActionLongFileNameItemHasTrimmedFileName(MediaColumns.IS_TRASHED);
     }
@@ -628,6 +642,7 @@ public class MediaProviderTest {
     }
 
     @Test
+    @Ignore("b/505800073")
     public void testInsertionWithFilePathOnAnotherUserVolume_throwsIllegalArgumentException() {
         final UserCache userCache = new UserCache(sContext);
         UserHandle otherUserHandle = sContext.getSystemService(UserManager.class)
@@ -2395,7 +2410,7 @@ public class MediaProviderTest {
 
         String testFileName = "test" + System.nanoTime() + ".jpg";
         final File downloads = Environment.getExternalStoragePublicDirectory(
-             Environment.DIRECTORY_DOWNLOADS);
+                Environment.DIRECTORY_DOWNLOADS);
         File file = stage(R.raw.lg_g4_iso_800_jpg, new File(downloads, testFileName));
         Uri testFileUri = MediaStore.scanFile(sContentResolver, file);
 
@@ -2475,10 +2490,9 @@ public class MediaProviderTest {
 
         String testFileName = "test" + System.nanoTime() + ".jpg";
         final File downloads = Environment.getExternalStoragePublicDirectory(
-             Environment.DIRECTORY_DOWNLOADS);
+                Environment.DIRECTORY_DOWNLOADS);
         File file = stage(R.raw.lg_g4_iso_800_jpg, new File(downloads, testFileName));
         Uri testFileUri = MediaStore.scanFile(sContentResolver, file);
-
         try {
             for (String[] projection : projections) {
                 try {
@@ -2947,5 +2961,17 @@ public class MediaProviderTest {
             // Clean up
             file.delete();
         }
+    }
+
+    @Test
+    public void testPickerCategoriesAndAlbumsInitCall_withPermission_success() {
+        Bundle extras = new Bundle();
+        extras.putStringArrayList("providers", new ArrayList<>(List.of(
+                "com.android.providers.media.photopicker")));
+
+        // Since we have adopted shell permissions in setUp(), this should execute successfully
+        Bundle result = sIsolatedResolver.call(MediaStore.AUTHORITY,
+                MediaStore.PICKER_CATEGORIES_AND_ALBUMS_INIT_CALL, null, extras);
+        assertNotNull(result);
     }
 }

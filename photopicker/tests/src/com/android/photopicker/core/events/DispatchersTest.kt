@@ -29,6 +29,10 @@ import android.os.UserHandle
 import android.os.UserManager
 import android.platform.test.annotations.EnableFlags
 import android.platform.test.flag.junit.SetFlagsRule
+import android.provider.MediaStore
+import android.widget.photopicker.EmbeddedPhotoPickerUiCustomizationParams
+import android.widget.photopicker.PhotoPickerSelectionParams
+import android.widget.photopicker.PhotoPickerUiCustomizationParams
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.filters.SmallTest
@@ -50,6 +54,7 @@ import com.android.photopicker.core.events.dispatchReportPickerSearchBarStatus
 import com.android.photopicker.core.events.generatePickerSessionId
 import com.android.photopicker.core.features.FeatureManager
 import com.android.photopicker.core.features.FeatureToken
+import com.android.photopicker.core.navigation.PhotopickerDestinations
 import com.android.photopicker.core.selection.Selection
 import com.android.photopicker.core.selection.SelectionImpl
 import com.android.photopicker.core.user.UserMonitor
@@ -69,6 +74,7 @@ import com.android.photopicker.util.test.whenever
 import com.android.providers.media.flags.Flags
 import com.google.common.truth.Truth.assertThat
 import dagger.Lazy
+import java.time.Duration
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -116,6 +122,7 @@ class DispatchersTest {
             pickerId = 0L,
             index = 9999,
             authority = "",
+            userId = 1,
             mediaSource = MediaSource.LOCAL,
             mediaUri = Uri.EMPTY,
             glideLoadableUri = Uri.EMPTY,
@@ -240,7 +247,7 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
     }
 
     @Test
@@ -266,7 +273,7 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
     }
 
     @Test
@@ -298,7 +305,7 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
     }
 
     @Test
@@ -330,7 +337,7 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
     }
 
     @Test
@@ -355,6 +362,10 @@ class DispatchersTest {
                 profileSwitchButtonVisible = false,
                 pickerMode = Telemetry.PickerMode.EMBEDDED_PICKER,
                 pickerCloseMethod = pickerCloseMethod,
+                locationButtonInitialState =
+                    Telemetry.LocationSharingState.LOCATION_SHARING_STATE_UNSPECIFIED,
+                locationButtonFinalState =
+                    Telemetry.LocationSharingState.LOCATION_SHARING_STATE_UNSPECIFIED,
             )
 
         // Action
@@ -371,7 +382,54 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
+    }
+
+    @Test
+    fun testDispatchReportPhotopickerSessionInfoEvent_withLocationSharingState() = runTest {
+        // Setup
+        setup(testScope = this)
+
+        val pickerStatus = Telemetry.PickerStatus.OPENED
+        val pickerCloseMethod = Telemetry.PickerCloseMethod.SWIPE_DOWN
+        val initialLocationState = Telemetry.LocationSharingState.LOCATION_SHARING_STATE_NO_STATE
+        val finalLocationState = Telemetry.LocationSharingState.LOCATION_SHARING_STATE_OFF
+
+        val expectedEvent =
+            Event.ReportPhotopickerSessionInfo(
+                dispatcherToken = FeatureToken.CORE.token,
+                sessionId = sessionId,
+                packageUid = packageUid,
+                pickerSelection = Telemetry.PickerSelection.SINGLE,
+                cloudProviderUid = -1,
+                userProfile = Telemetry.UserProfile.PERSONAL,
+                pickerStatus = pickerStatus,
+                pickedItemsCount = 0,
+                pickedItemsSize = 0,
+                profileSwitchButtonVisible = false,
+                pickerMode = Telemetry.PickerMode.EMBEDDED_PICKER,
+                pickerCloseMethod = pickerCloseMethod,
+                locationButtonInitialState = initialLocationState,
+                locationButtonFinalState = finalLocationState,
+            )
+
+        // Action
+        dispatchReportPhotopickerSessionInfoEvent(
+            coroutineScope = backgroundScope,
+            lazyEvents = lazyEvents,
+            photopickerConfiguration = photopickerConfiguration,
+            lazyDataService = lazyDataService,
+            lazyUserMonitor = lazyUserMonitor,
+            lazyMediaSelection = lazyMediaSelection,
+            pickerStatus = pickerStatus,
+            pickerCloseMethod = pickerCloseMethod,
+            locationButtonInitialState = initialLocationState,
+            locationButtonFinalState = finalLocationState,
+        )
+        advanceTimeBy(delayTimeMillis = 50)
+
+        // Assert
+        assertEventDispatched(expectedEvent)
     }
 
     @Test
@@ -410,6 +468,10 @@ class DispatchersTest {
                 isLocalSearchEnabled = false,
                 isTranscodingRequested = false,
                 highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                isCollapsedModeScrollingEnabledInEmbedded = false,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
             )
 
         // Action
@@ -423,9 +485,116 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
         assertThat(expectedEvent.mediaFilter).isEqualTo(telemetryMimeTypeMapping)
     }
+
+    @Test
+    fun testDispatchReportPhotopickerApiInfoEventWithLocationMetadataRequestedForActionPickImages() =
+        runTest {
+            // Setup
+            setup(testScope = this)
+
+            val pickerIntentAction = Telemetry.PickerIntentAction.ACTION_PICK_IMAGES
+            val cloudSearch = lazyFeatureManager.get().isFeatureEnabled(SearchFeature::class.java)
+            val photopickerConfiguration =
+                TestPhotopickerConfiguration.build {
+                    action(value = MediaStore.ACTION_PICK_IMAGES)
+                    sessionId(value = sessionId)
+                    callingPackageUid(value = packageUid)
+                    runtimeEnv(value = PhotopickerRuntimeEnv.ACTIVITY)
+                    locationMetadataAccessRequested(value = true)
+                }
+
+            val expectedEvent =
+                Event.ReportPhotopickerApiInfo(
+                    dispatcherToken = FeatureToken.CORE.token,
+                    sessionId = sessionId,
+                    pickerIntentAction = pickerIntentAction,
+                    pickerSize = Telemetry.PickerSize.COLLAPSED,
+                    mediaFilter = Telemetry.MediaType.PHOTO_VIDEO, // Default
+                    maxPickedItemsCount = 1,
+                    selectedTab = Telemetry.SelectedTab.UNSET_SELECTED_TAB,
+                    selectedAlbum = Telemetry.SelectedAlbum.UNSET_SELECTED_ALBUM,
+                    isOrderedSelectionSet = false,
+                    isAccentColorSet = false,
+                    isDefaultTabSet = false,
+                    isCloudSearchEnabled = cloudSearch,
+                    isLocalSearchEnabled = false,
+                    isTranscodingRequested = false,
+                    highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                    thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                    isCollapsedModeScrollingEnabledInEmbedded = false,
+                    isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                    isLocationMetadataRequested = true,
+                )
+
+            // Action
+            dispatchReportPhotopickerApiInfoEvent(
+                coroutineScope = backgroundScope,
+                lazyEvents = lazyEvents,
+                photopickerConfiguration = photopickerConfiguration,
+                pickerIntentAction = pickerIntentAction,
+                lazyFeatureManager = lazyFeatureManager,
+            )
+            advanceTimeBy(delayTimeMillis = 50)
+
+            // Assert
+            assertEventDispatched(expectedEvent)
+        }
+
+    @Test
+    fun testDispatchReportPhotopickerApiInfoEventWithLocationMetadataRequestedForEmbedded() =
+        runTest {
+            // Setup
+            setup(testScope = this)
+
+            val cloudSearch = lazyFeatureManager.get().isFeatureEnabled(SearchFeature::class.java)
+            val photopickerConfiguration =
+                TestPhotopickerConfiguration.build {
+                    action(value = "")
+                    sessionId(value = sessionId)
+                    callingPackageUid(value = packageUid)
+                    runtimeEnv(value = PhotopickerRuntimeEnv.EMBEDDED)
+                    locationMetadataAccessRequested(value = true)
+                }
+
+            val expectedEvent =
+                Event.ReportPhotopickerApiInfo(
+                    dispatcherToken = FeatureToken.CORE.token,
+                    sessionId = sessionId,
+                    pickerIntentAction = Telemetry.PickerIntentAction.UNSET_PICKER_INTENT_ACTION,
+                    pickerSize = Telemetry.PickerSize.COLLAPSED,
+                    mediaFilter = Telemetry.MediaType.PHOTO_VIDEO, // Default
+                    maxPickedItemsCount = 1,
+                    selectedTab = Telemetry.SelectedTab.UNSET_SELECTED_TAB,
+                    selectedAlbum = Telemetry.SelectedAlbum.UNSET_SELECTED_ALBUM,
+                    isOrderedSelectionSet = false,
+                    isAccentColorSet = false,
+                    isDefaultTabSet = false,
+                    isCloudSearchEnabled = cloudSearch,
+                    isLocalSearchEnabled = false,
+                    isTranscodingRequested = false,
+                    highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                    thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                    isCollapsedModeScrollingEnabledInEmbedded = false,
+                    isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                    isLocationMetadataRequested = true,
+                )
+
+            // Action
+            dispatchReportPhotopickerApiInfoEvent(
+                coroutineScope = backgroundScope,
+                lazyEvents = lazyEvents,
+                photopickerConfiguration = photopickerConfiguration,
+                // Do not pass pickerIntentAction to simulate embedded default
+                lazyFeatureManager = lazyFeatureManager,
+            )
+            advanceTimeBy(delayTimeMillis = 50)
+
+            // Assert
+            assertEventDispatched(expectedEvent)
+        }
 
     @Test
     fun testDispatchReportPhotopickerApiInfoEventWithVideoMimeType() = runTest {
@@ -463,6 +632,10 @@ class DispatchersTest {
                 isLocalSearchEnabled = false,
                 isTranscodingRequested = false,
                 highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                isCollapsedModeScrollingEnabledInEmbedded = false,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
             )
 
         // Action
@@ -476,7 +649,7 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
         assertThat(expectedEvent.mediaFilter).isEqualTo(telemetryMimeTypeMapping)
     }
 
@@ -516,6 +689,10 @@ class DispatchersTest {
                 isLocalSearchEnabled = false,
                 isTranscodingRequested = false,
                 highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                isCollapsedModeScrollingEnabledInEmbedded = false,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
             )
 
         // Action
@@ -529,7 +706,7 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
         assertThat(expectedEvent.mediaFilter).isEqualTo(telemetryMimeTypeMapping)
     }
 
@@ -569,6 +746,10 @@ class DispatchersTest {
                 isLocalSearchEnabled = false,
                 isTranscodingRequested = false,
                 highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                isCollapsedModeScrollingEnabledInEmbedded = false,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
             )
 
         // Action
@@ -582,7 +763,7 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
         assertThat(expectedEvent.mediaFilter).isEqualTo(telemetryMimeTypeMapping)
     }
 
@@ -621,14 +802,12 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched.size).isEqualTo(1)
-        assertThat(eventsDispatched.get(0).toString()).isEqualTo(expectedEvent.toString())
+        assertEventDispatched(expectedEvent)
     }
 
     @Test
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.TIRAMISU)
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
     )
@@ -674,6 +853,10 @@ class DispatchersTest {
                 isLocalSearchEnabled = false,
                 isTranscodingRequested = false,
                 highlightQuery = Telemetry.HighlightQuery.QUERY_SEARCH,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                isCollapsedModeScrollingEnabledInEmbedded = false,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
             )
 
         // Action
@@ -687,14 +870,13 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
         assertThat(expectedEvent.highlightQuery).isEqualTo(Telemetry.HighlightQuery.QUERY_SEARCH)
     }
 
     @Test
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.TIRAMISU)
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
     )
@@ -741,6 +923,10 @@ class DispatchersTest {
                 isLocalSearchEnabled = false,
                 isTranscodingRequested = false,
                 highlightQuery = Telemetry.HighlightQuery.QUERY_ALBUM,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                isCollapsedModeScrollingEnabledInEmbedded = false,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
             )
 
         // Action
@@ -754,14 +940,13 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
         assertThat(expectedEvent.highlightQuery).isEqualTo(Telemetry.HighlightQuery.QUERY_ALBUM)
     }
 
     @Test
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.TIRAMISU)
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
     )
@@ -800,6 +985,10 @@ class DispatchersTest {
                 isLocalSearchEnabled = false,
                 isTranscodingRequested = false,
                 highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                isCollapsedModeScrollingEnabledInEmbedded = false,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
             )
 
         // Action
@@ -813,7 +1002,7 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched).contains(expectedEvent)
+        assertEventDispatched(expectedEvent)
         assertThat(expectedEvent.highlightQuery).isEqualTo(Telemetry.HighlightQuery.QUERY_UNSET)
     }
 
@@ -847,7 +1036,255 @@ class DispatchersTest {
         advanceTimeBy(delayTimeMillis = 50)
 
         // Assert
-        assertThat(eventsDispatched.size).isEqualTo(1)
-        assertThat(eventsDispatched.get(0).toString()).isEqualTo(expectedEvent.toString())
+        assertEventDispatched(expectedEvent)
+    }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_USAGE,
+    )
+    fun testDispatchReportPhotopickerApiInfoEventWithThumbnailAspectRatio() = runTest {
+        // Setup
+        setup(testScope = this)
+
+        val uiParams =
+            PhotoPickerUiCustomizationParams.Builder()
+                .setAspectRatio(PhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16)
+                .build()
+
+        val photopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                action(value = "")
+                sessionId(value = sessionId)
+                callingPackageUid(value = packageUid)
+                runtimeEnv(value = PhotopickerRuntimeEnv.EMBEDDED)
+                uiCustomizationParams(uiParams)
+            }
+
+        val pickerIntentAction = Telemetry.PickerIntentAction.ACTION_PICK_IMAGES
+        val cloudSearch = lazyFeatureManager.get().isFeatureEnabled(SearchFeature::class.java)
+
+        val expectedEvent =
+            Event.ReportPhotopickerApiInfo(
+                dispatcherToken = FeatureToken.CORE.token,
+                sessionId = sessionId,
+                pickerIntentAction = pickerIntentAction,
+                pickerSize = Telemetry.PickerSize.COLLAPSED,
+                mediaFilter = Telemetry.MediaType.PHOTO_VIDEO, // Default
+                maxPickedItemsCount = 1,
+                selectedTab = Telemetry.SelectedTab.UNSET_SELECTED_TAB,
+                selectedAlbum = Telemetry.SelectedAlbum.UNSET_SELECTED_ALBUM,
+                isOrderedSelectionSet = false,
+                isAccentColorSet = false,
+                isDefaultTabSet = false,
+                isCloudSearchEnabled = cloudSearch,
+                isLocalSearchEnabled = false,
+                isTranscodingRequested = false,
+                highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.PORTRAIT_9_16,
+                isCollapsedModeScrollingEnabledInEmbedded = false,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
+            )
+
+        // Action
+        dispatchReportPhotopickerApiInfoEvent(
+            coroutineScope = backgroundScope,
+            lazyEvents = lazyEvents,
+            photopickerConfiguration = photopickerConfiguration,
+            pickerIntentAction = pickerIntentAction,
+            lazyFeatureManager = lazyFeatureManager,
+        )
+        advanceTimeBy(delayTimeMillis = 50)
+
+        // Assert
+        assertEventDispatched(expectedEvent)
+        assertThat(expectedEvent.thumbnailAspectRatio)
+            .isEqualTo(Telemetry.ThumbnailAspectRatio.PORTRAIT_9_16)
+    }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+    )
+    fun testDispatchReportPhotopickerApiInfoEventWithSelectionParams() = runTest {
+        // Setup
+        setup(testScope = this)
+
+        val mimeTypes = listOf("image/jpeg", "video/mp4", "image/gif")
+        val selectionParams =
+            PhotoPickerSelectionParams.Builder()
+                .setMaxMediaItemSizeInBytes(5000L)
+                .setMaxVideoDuration(Duration.ofSeconds(10))
+                .setMinVideoDuration(Duration.ofSeconds(1))
+                .setMaxMediaItemResolutionInPixels(4000L)
+                .setMinMediaItemResolutionInPixels(1000L)
+                .setMimeTypes(mimeTypes)
+                .setMaxSelectionBatchSizeInBytes(10000L)
+                .build()
+
+        val photopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                action(value = "")
+                sessionId(value = sessionId)
+                callingPackageUid(value = packageUid)
+                runtimeEnv(value = PhotopickerRuntimeEnv.EMBEDDED)
+                selectionParams(selectionParams)
+            }
+
+        val pickerIntentAction = Telemetry.PickerIntentAction.ACTION_PICK_IMAGES
+
+        val expectedSelectionParamsEvent =
+            Event.ReportPhotopickerSelectionParams(
+                dispatcherToken = FeatureToken.CORE.token,
+                sessionId = sessionId,
+                maxMediaItemSizeInBytes = 5000L,
+                maxVideoDurationNanos = 10_000_000_000L,
+                minVideoDurationNanos = 1_000_000_000L,
+                maxMediaItemResolutionInPixels = 4000L,
+                minMediaItemResolutionInPixels = 1000L,
+                mimeTypes = Telemetry.MediaType.PHOTO_VIDEO,
+                maxSelectionBatchSizeInBytes = 10000L,
+            )
+
+        // Action
+        dispatchReportPhotopickerApiInfoEvent(
+            coroutineScope = backgroundScope,
+            lazyEvents = lazyEvents,
+            photopickerConfiguration = photopickerConfiguration,
+            pickerIntentAction = pickerIntentAction,
+            lazyFeatureManager = lazyFeatureManager,
+        )
+        advanceTimeBy(delayTimeMillis = 50)
+
+        // Assert
+        assertEventDispatched(expectedSelectionParamsEvent)
+    }
+
+    @Test
+    fun testDispatchReportPhotopickerApiInfoEventWithEmbeddedV2Params() = runTest {
+        // Setup
+        setup(testScope = this)
+
+        val pickerIntentAction = Telemetry.PickerIntentAction.ACTION_PICK_IMAGES
+        val cloudSearch = lazyFeatureManager.get().isFeatureEnabled(SearchFeature::class.java)
+        val photopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                action(value = "")
+                sessionId(value = sessionId)
+                callingPackageUid(value = packageUid)
+                runtimeEnv(value = PhotopickerRuntimeEnv.EMBEDDED)
+                embeddedCollapsedModeScrollingEnabled(true)
+                startDestination(PhotopickerDestinations.CATEGORY_GRID)
+            }
+
+        val expectedEvent =
+            Event.ReportPhotopickerApiInfo(
+                dispatcherToken = FeatureToken.CORE.token,
+                sessionId = sessionId,
+                pickerIntentAction = pickerIntentAction,
+                pickerSize = Telemetry.PickerSize.COLLAPSED,
+                mediaFilter = Telemetry.MediaType.PHOTO_VIDEO, // Default
+                maxPickedItemsCount = 1,
+                selectedTab = Telemetry.SelectedTab.ALBUMS,
+                selectedAlbum = Telemetry.SelectedAlbum.UNSET_SELECTED_ALBUM,
+                isOrderedSelectionSet = false,
+                isAccentColorSet = false,
+                isDefaultTabSet = true,
+                isCloudSearchEnabled = cloudSearch,
+                isLocalSearchEnabled = false,
+                isTranscodingRequested = false,
+                highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                isCollapsedModeScrollingEnabledInEmbedded = true,
+                isSelectionBarVisibleInExpandedModeInEmbedded = true,
+                isLocationMetadataRequested = false,
+            )
+
+        // Action
+        dispatchReportPhotopickerApiInfoEvent(
+            coroutineScope = backgroundScope,
+            lazyEvents = lazyEvents,
+            photopickerConfiguration = photopickerConfiguration,
+            pickerIntentAction = pickerIntentAction,
+            lazyFeatureManager = lazyFeatureManager,
+        )
+        advanceTimeBy(delayTimeMillis = 50)
+
+        // Assert
+        assertEventDispatched(expectedEvent)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun testDispatchReportPhotopickerApiInfoEventWithEmbeddedV2Params_selectionBarHidden() =
+        runTest {
+            // Setup
+            setup(testScope = this)
+
+            val uiParams =
+                EmbeddedPhotoPickerUiCustomizationParams.Builder()
+                    .setSelectionBarVisibleInExpandedMode(false)
+                    .build()
+
+            val pickerIntentAction = Telemetry.PickerIntentAction.ACTION_PICK_IMAGES
+            val cloudSearch = lazyFeatureManager.get().isFeatureEnabled(SearchFeature::class.java)
+            val photopickerConfiguration =
+                TestPhotopickerConfiguration.build {
+                    action(value = "")
+                    sessionId(value = sessionId)
+                    callingPackageUid(value = packageUid)
+                    runtimeEnv(value = PhotopickerRuntimeEnv.EMBEDDED)
+                    embeddedCollapsedModeScrollingEnabled(true)
+                    startDestination(PhotopickerDestinations.CATEGORY_GRID)
+                    embeddedUiCustomizationParams(uiParams)
+                }
+
+            val expectedEvent =
+                Event.ReportPhotopickerApiInfo(
+                    dispatcherToken = FeatureToken.CORE.token,
+                    sessionId = sessionId,
+                    pickerIntentAction = pickerIntentAction,
+                    pickerSize = Telemetry.PickerSize.COLLAPSED,
+                    mediaFilter = Telemetry.MediaType.PHOTO_VIDEO, // Default
+                    maxPickedItemsCount = 1,
+                    selectedTab = Telemetry.SelectedTab.ALBUMS,
+                    selectedAlbum = Telemetry.SelectedAlbum.UNSET_SELECTED_ALBUM,
+                    isOrderedSelectionSet = false,
+                    isAccentColorSet = false,
+                    isDefaultTabSet = true,
+                    isCloudSearchEnabled = cloudSearch,
+                    isLocalSearchEnabled = false,
+                    isTranscodingRequested = false,
+                    highlightQuery = Telemetry.HighlightQuery.QUERY_UNSET,
+                    thumbnailAspectRatio = Telemetry.ThumbnailAspectRatio.UNSET,
+                    isCollapsedModeScrollingEnabledInEmbedded = true,
+                    isSelectionBarVisibleInExpandedModeInEmbedded = false,
+                    isLocationMetadataRequested = false,
+                )
+
+            // Action
+            dispatchReportPhotopickerApiInfoEvent(
+                coroutineScope = backgroundScope,
+                lazyEvents = lazyEvents,
+                photopickerConfiguration = photopickerConfiguration,
+                pickerIntentAction = pickerIntentAction,
+                lazyFeatureManager = lazyFeatureManager,
+            )
+            advanceTimeBy(delayTimeMillis = 50)
+
+            // Assert
+            assertEventDispatched(expectedEvent)
+        }
+
+    /**
+     * Helper function to assert that an event was dispatched. Uses toString() comparison to handle
+     * content equality for events with array properties.
+     */
+    private fun assertEventDispatched(expectedEvent: Event) {
+        val eventsAsString = eventsDispatched.map { it.toString() }
+        assertThat(eventsAsString).contains(expectedEvent.toString())
     }
 }

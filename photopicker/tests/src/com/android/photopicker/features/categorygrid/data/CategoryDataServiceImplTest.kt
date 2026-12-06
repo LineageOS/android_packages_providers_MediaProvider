@@ -20,9 +20,10 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.CancellationSignal
 import android.os.Parcel
 import android.os.UserHandle
+import android.platform.test.annotations.EnableFlags
+import android.platform.test.flag.junit.SetFlagsRule
 import androidx.paging.PagingSource
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
@@ -45,9 +46,11 @@ import com.android.photopicker.data.model.Media
 import com.android.photopicker.data.model.MediaPageKey
 import com.android.photopicker.data.model.MediaSource
 import com.android.photopicker.data.model.Provider
+import com.android.photopicker.data.paging.CancellablePagingSource
 import com.android.photopicker.features.categorygrid.data.CategoryDataService
 import com.android.photopicker.features.categorygrid.data.CategoryDataServiceImpl
 import com.android.photopicker.util.test.nonNullableAny
+import com.android.providers.media.flags.Flags
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,8 +62,10 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.isNull
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
@@ -69,6 +74,7 @@ import org.mockito.Mockito.verify
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class CategoryDataServiceImplTest {
+    @get:Rule val setFlagsRule = SetFlagsRule()
 
     companion object {
         const val DEFAULT_CATEGORY_GRID_PAGE_SIZE = 50
@@ -90,6 +96,9 @@ class CategoryDataServiceImplTest {
 
         private val mediaSetContentUpdateUri =
             Uri.parse("content://media/picker_internal/v2/media_set_contents/update")
+
+        private val categoriesChangeNotificationUri =
+            Uri.parse("content://media/picker_internal/v2/categories/update")
     }
 
     private lateinit var testFeatureManager: FeatureManager
@@ -136,21 +145,119 @@ class CategoryDataServiceImplTest {
     }
 
     @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    fun testRefreshCategoriesAndAlbumsCalledOnFirstInitialization() = runTest {
+        val dataService = getDataService(this)
+        val categoryDataService = getCategoryDataService(this, dataService)
+
+        advanceTimeBy(100)
+
+        // Initializing the first paging source
+        categoryDataService.getCategories()
+
+        // Verify refresh request is sent
+        verify(mockMediaProviderClient, times(1))
+            .refreshCategoriesAndAlbums(
+                nonNullableAny(ContentResolver::class.java, testContentResolver),
+                nonNullableAny(
+                    PhotopickerConfiguration::class.java,
+                    TestPhotopickerConfiguration.default(),
+                ),
+                nonNullableAny(
+                    getParameterizedTypeClass(emptyList<Provider>()),
+                    emptyList<Provider>(),
+                ),
+                isNull(),
+            )
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    fun testRefreshCategoriesAndAlbumsCalledOnProvidersChange() = runTest {
+        val dataService = getDataService(this)
+        val categoryDataService = getCategoryDataService(this, dataService)
+
+        val emissions = mutableListOf<List<Provider>>()
+        this.backgroundScope.launch { dataService.availableProviders.toList(emissions) }
+        advanceTimeBy(100)
+
+        // First fetch
+        categoryDataService.getCategories()
+
+        // Active user changed triggers provider re-fetch and cache clear
+        updateActiveContentResolver()
+        advanceTimeBy(1000)
+
+        assertThat(emissions.count()).isEqualTo(2)
+
+        // Second fetch
+        categoryDataService.getCategories()
+
+        // Verify refresh request is sent again after cache clear
+        verify(mockMediaProviderClient, times(2))
+            .refreshCategoriesAndAlbums(
+                nonNullableAny(ContentResolver::class.java, testContentResolver),
+                nonNullableAny(
+                    PhotopickerConfiguration::class.java,
+                    TestPhotopickerConfiguration.default(),
+                ),
+                nonNullableAny(
+                    getParameterizedTypeClass(emptyList<Provider>()),
+                    emptyList<Provider>(),
+                ),
+                isNull(),
+            )
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    fun testCategoriesAndAlbumsPagingSourceCacheReuse() = runTest {
+        val dataService = getDataService(this)
+        val categoryDataService = getCategoryDataService(this, dataService)
+
+        advanceTimeBy(100)
+
+        // Initializing the first paging source
+        val firstCategoryAndAlbumPagingSource = categoryDataService.getCategories()
+
+        // Second fetch without cache clearing
+        val secondCategoryAndAlbumPagingSource = categoryDataService.getCategories()
+
+        assertThat(secondCategoryAndAlbumPagingSource).isEqualTo(firstCategoryAndAlbumPagingSource)
+
+        // Verify refresh request is sent only ONCE
+        verify(mockMediaProviderClient, times(1))
+            .refreshCategoriesAndAlbums(
+                nonNullableAny(ContentResolver::class.java, testContentResolver),
+                nonNullableAny(
+                    PhotopickerConfiguration::class.java,
+                    TestPhotopickerConfiguration.default(),
+                ),
+                nonNullableAny(
+                    getParameterizedTypeClass(emptyList<Provider>()),
+                    emptyList<Provider>(),
+                ),
+                isNull(),
+            )
+    }
+
+    @Test
     fun testCategoryPagingSourceCacheReuse() = runTest {
         val dataService = getDataService(this)
         val categoryDataService = getCategoryDataService(this, dataService)
 
         advanceTimeBy(100)
 
-        val cancellationSignal = CancellationSignal()
         val firstCategoryAndAlbumPagingSource: PagingSource<GroupPageKey, Group> =
             categoryDataService.getCategories()
         assertThat(firstCategoryAndAlbumPagingSource.invalid).isFalse()
 
         // Check that the older paging source was cached and is reused.
         val secondCategoryAndAlbumPagingSource: PagingSource<GroupPageKey, Group> =
-            categoryDataService.getCategories(cancellationSignal = cancellationSignal)
+            categoryDataService.getCategories()
         assertThat(secondCategoryAndAlbumPagingSource).isEqualTo(firstCategoryAndAlbumPagingSource)
+        val cancellationSignal =
+            (firstCategoryAndAlbumPagingSource as CancellablePagingSource).cancellationSignal
         assertThat(cancellationSignal.isCanceled()).isFalse()
 
         firstCategoryAndAlbumPagingSource.invalidate()
@@ -168,9 +275,10 @@ class CategoryDataServiceImplTest {
 
         assertThat(emissions.count()).isEqualTo(1)
 
-        val cancellationSignal = CancellationSignal()
         val firstCategoryAndAlbumPagingSource: PagingSource<GroupPageKey, Group> =
-            categoryDataService.getCategories(cancellationSignal = cancellationSignal)
+            categoryDataService.getCategories()
+        val cancellationSignal =
+            (firstCategoryAndAlbumPagingSource as CancellablePagingSource).cancellationSignal
         assertThat(firstCategoryAndAlbumPagingSource.invalid).isFalse()
         assertThat(cancellationSignal.isCanceled()).isFalse()
 
@@ -200,15 +308,16 @@ class CategoryDataServiceImplTest {
 
         advanceTimeBy(100)
 
-        val cancellationSignal = CancellationSignal()
         val firstMediaSetsPagingSource: PagingSource<GroupPageKey, Group.MediaSet> =
             categoryDataService.getMediaSets(testContentProvider.parentCategory)
         assertThat(firstMediaSetsPagingSource.invalid).isFalse()
 
         // Check that the older paging source was cached and is reused.
         val secondMediaSetsPagingSource: PagingSource<GroupPageKey, Group.MediaSet> =
-            categoryDataService.getMediaSets(testContentProvider.parentCategory, cancellationSignal)
+            categoryDataService.getMediaSets(testContentProvider.parentCategory)
         assertThat(secondMediaSetsPagingSource).isEqualTo(firstMediaSetsPagingSource)
+        val cancellationSignal =
+            (firstMediaSetsPagingSource as CancellablePagingSource).cancellationSignal
         assertThat(cancellationSignal.isCanceled()).isFalse()
 
         // Refresh request should not be sent in case of paging source invalidation.
@@ -276,6 +385,45 @@ class CategoryDataServiceImplTest {
     }
 
     @Test
+    fun testCategoriesUpdateNotification() = runTest {
+        val dataService = getDataService(this)
+        val categoryDataService = getCategoryDataService(this, dataService)
+
+        advanceTimeBy(100)
+
+        val firstCategoryPagingSource: PagingSource<GroupPageKey, Group> =
+            categoryDataService.getCategories()
+        assertThat(firstCategoryPagingSource.invalid).isFalse()
+
+        // Dispatch update notification
+        notificationService.dispatchChangeToObservers(categoriesChangeNotificationUri)
+        advanceTimeBy(100)
+
+        // Check that the first category paging source was marked as invalid
+        assertThat(firstCategoryPagingSource.invalid).isTrue()
+
+        val secondCategoryPagingSource: PagingSource<GroupPageKey, Group> =
+            categoryDataService.getCategories()
+        assertThat(secondCategoryPagingSource).isNotEqualTo(firstCategoryPagingSource)
+        assertThat(secondCategoryPagingSource.invalid).isFalse()
+
+        // Refresh request should not be sent in case of an update notification.
+        verify(mockMediaProviderClient, times(0))
+            .refreshCategoriesAndAlbums(
+                nonNullableAny(ContentResolver::class.java, testContentResolver),
+                nonNullableAny(
+                    PhotopickerConfiguration::class.java,
+                    TestPhotopickerConfiguration.default(),
+                ),
+                nonNullableAny(
+                    getParameterizedTypeClass(emptyList<Provider>()),
+                    emptyList<Provider>(),
+                ),
+                isNull(),
+            )
+    }
+
+    @Test
     fun testMediaSetsPagingSourceInvalidation() = runTest {
         val dataService = getDataService(this)
         val categoryDataService = getCategoryDataService(this, dataService)
@@ -286,9 +434,10 @@ class CategoryDataServiceImplTest {
 
         assertThat(emissions.count()).isEqualTo(1)
 
-        val cancellationSignal = CancellationSignal()
         val firstMediaSetsPagingSource: PagingSource<GroupPageKey, Group.MediaSet> =
-            categoryDataService.getMediaSets(testContentProvider.parentCategory, cancellationSignal)
+            categoryDataService.getMediaSets(testContentProvider.parentCategory)
+        val cancellationSignal =
+            (firstMediaSetsPagingSource as CancellablePagingSource).cancellationSignal
         assertThat(firstMediaSetsPagingSource.invalid).isFalse()
         assertThat(cancellationSignal.isCanceled()).isFalse()
 
@@ -333,7 +482,6 @@ class CategoryDataServiceImplTest {
 
         advanceTimeBy(100)
 
-        val cancellationSignal = CancellationSignal()
         val firstMediaSetContentsPagingSource: PagingSource<MediaPageKey, Media> =
             categoryDataService.getMediaSetContents(
                 testContentProvider.mediaSets[0],
@@ -346,9 +494,10 @@ class CategoryDataServiceImplTest {
             categoryDataService.getMediaSetContents(
                 testContentProvider.mediaSets[0].copy(),
                 DEFAULT_CATEGORY_GRID_PAGE_SIZE,
-                cancellationSignal,
             )
         assertThat(secondMediaSetContentsPagingSource).isEqualTo(firstMediaSetContentsPagingSource)
+        val cancellationSignal =
+            (firstMediaSetContentsPagingSource as CancellablePagingSource).cancellationSignal
         assertThat(cancellationSignal.isCanceled()).isFalse()
 
         firstMediaSetContentsPagingSource.invalidate()
@@ -431,13 +580,13 @@ class CategoryDataServiceImplTest {
 
         assertThat(emissions.count()).isEqualTo(1)
 
-        val cancellationSignal = CancellationSignal()
         val firstMediaSetContentsPagingSource: PagingSource<MediaPageKey, Media> =
             categoryDataService.getMediaSetContents(
                 testContentProvider.mediaSets[0],
                 DEFAULT_CATEGORY_GRID_PAGE_SIZE,
-                cancellationSignal,
             )
+        val cancellationSignal =
+            (firstMediaSetContentsPagingSource as CancellablePagingSource).cancellationSignal
         assertThat(firstMediaSetContentsPagingSource.invalid).isFalse()
         assertThat(cancellationSignal.isCanceled()).isFalse()
 
@@ -548,6 +697,7 @@ class CategoryDataServiceImplTest {
     ): CategoryDataService {
         return CategoryDataServiceImpl(
             dataService = dataService,
+            userStatus = userStatusFlow,
             config = provideTestConfigurationFlow(scope.backgroundScope),
             scope = scope.backgroundScope,
             notificationService = notificationService,

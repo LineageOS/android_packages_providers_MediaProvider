@@ -34,6 +34,8 @@ import android.provider.MediaStore
 import android.test.mock.MockContentResolver
 import android.view.SurfaceControlViewHost
 import android.widget.photopicker.EmbeddedPhotoPickerFeatureInfo
+import android.widget.photopicker.EmbeddedPhotoPickerFeatureInfo.TAB_ALBUMS
+import android.widget.photopicker.EmbeddedPhotoPickerUiCustomizationParams
 import android.widget.photopicker.PhotoPickerSelectionParams
 import android.widget.photopicker.PhotoPickerUiCustomizationParams
 import androidx.compose.runtime.CompositionLocalProvider
@@ -45,7 +47,6 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
-import androidx.compose.ui.test.hasAnyChild
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
@@ -64,6 +65,8 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.height
 import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import com.android.modules.utils.build.SdkLevel
 import com.android.photopicker.R
 import com.android.photopicker.core.ActivityModule
@@ -221,8 +224,7 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
     private val MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING = "taken on"
     private val SNACKBAR_TEST_MESSAGE = "This is a test message"
     private val SNACKBAR_POSITION_THRESHOLD_COLLAPSED = 50f
-    private val SNACKBAR_POSITION_THRESHOLD_EXPANDED = 100f
-    private val SNACKBAR_POSITION_THRESHOLD_LANDSCAPE = 100f
+    private val SNACKBAR_POSITION_THRESHOLD_EXPANDED = 150f
 
     init {
         // Create a UserHandle for a managed profile.
@@ -239,6 +241,7 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
             mediaId = "1",
             pickerId = 1L,
             authority = "a",
+            userId = 1,
             mediaSource = MediaSource.LOCAL,
             mediaUri =
                 Uri.EMPTY.buildUpon()
@@ -301,71 +304,7 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
-    fun testNavigationBarIsNotDisplayedInEmbeddedWhenCollapsed_searchFlagOff() =
-        testScope.runTest {
-            val resources = getTestableContext().getResources()
-            val photosGridNavButtonLabel =
-                resources.getString(R.string.photopicker_photos_nav_button_label)
-            val albumsGridNavButtonLabel =
-                resources.getString(R.string.photopicker_albums_nav_button_label)
-            composeTestRule.setContent {
-                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateCollapsed) {
-                    callEmbeddedPhotopickerApp(
-                        embeddedLifecycle = embeddedLifecycle.get(),
-                        featureManager = featureManager.get(),
-                        selection = selection.get(),
-                        events = events.get(),
-                    )
-                }
-            }
-            // Wait for the PhotoGridViewModel to load data and for the UI to update.
-            advanceTimeBy(100)
-            composeTestRule.waitForIdle()
-            composeTestRule
-                .onNode(
-                    hasAnyChild(hasText(photosGridNavButtonLabel)) and
-                        hasAnyChild(hasText(albumsGridNavButtonLabel))
-                )
-                .assertIsNotDisplayed()
-        }
-
-    @Test
-    @DisableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
-    fun testNavigationBarIsDisplayedInEmbeddedWhenExpanded_searchFlagOff() =
-        testScope.runTest {
-            val resources = getTestableContext().getResources()
-            val photosGridNavButtonLabel =
-                resources.getString(R.string.photopicker_photos_nav_button_label)
-            val albumsGridNavButtonLabel =
-                resources.getString(R.string.photopicker_albums_nav_button_label)
-            composeTestRule.setContent {
-                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
-                    callEmbeddedPhotopickerApp(
-                        embeddedLifecycle = embeddedLifecycle.get(),
-                        featureManager = featureManager.get(),
-                        selection = selection.get(),
-                        events = events.get(),
-                    )
-                }
-            }
-            // Wait for the PhotoGridViewModel to load data and for the UI to update.
-            advanceTimeBy(100)
-            composeTestRule.waitForIdle()
-            // Photos Grid Nav Button and Albums Grid Nav Button
-            composeTestRule
-                .onNode(hasText(photosGridNavButtonLabel))
-                .assertIsDisplayed()
-                .assert(hasClickAction())
-            composeTestRule
-                .onNode(hasText(albumsGridNavButtonLabel))
-                .assertIsDisplayed()
-                .assert(hasClickAction())
-        }
-
-    @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
-    fun testNavigationBarIsDisplayedInEmbeddedWhenExpanded_searchFlagOn() =
+    fun testNavigationBarIsDisplayedInEmbeddedWhenExpanded() =
         testScope.runTest {
             val resources = getTestableContext().resources
             val photosGridNavButtonLabel =
@@ -429,41 +368,7 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @DisableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
-    fun testSwipeLeftToAlbumWorksInEmbeddedWhenExpanded_searchFlagOff() =
-        testScope.runTest {
-            composeTestRule.setContent {
-                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
-                    callEmbeddedPhotopickerApp(
-                        embeddedLifecycle = embeddedLifecycle.get(),
-                        featureManager = featureManager.get(),
-                        selection = selection.get(),
-                        events = events.get(),
-                    )
-                }
-            }
-            // Wait for the PhotoGridViewModel to load data and for the UI to update.
-            advanceTimeBy(100)
-            composeTestRule.waitForIdle()
-            composeTestRule
-                .onAllNodes(
-                    hasContentDescription(
-                        value = MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
-                        substring = true,
-                    )
-                )
-                .onFirst()
-                .performTouchInput { swipeLeft() }
-            composeTestRule.waitForIdle()
-            val route = navController.currentBackStackEntry?.destination?.route
-            assertWithMessage("Expected swipe to navigate to AlbumGrid")
-                .that(route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
-        }
-
-    @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
-    fun testSwipeLeftToCategoryWorksInEmbeddedWhenExpanded_searchFlagOn() =
+    fun testSwipeLeftToCategoryWorksInEmbeddedWhenExpanded() =
         testScope.runTest {
             composeTestRule.setContent {
                 CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
@@ -491,7 +396,79 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
             val route = navController.currentBackStackEntry?.destination?.route
             assertWithMessage("Expected swipe to navigate to Categories Album Grid")
                 .that(route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
+        }
+
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @Test
+    fun testSwipeRightToPhotosDisabledInEmbeddedWhenCollapsed() =
+        testScope.runTest {
+            val info = EmbeddedPhotoPickerFeatureInfo.Builder().setLaunchTab(TAB_ALBUMS).build()
+
+            configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateCollapsed) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+            // Wait to load data and for the UI to update.
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            val initialRoute = navController.currentBackStackEntry?.destination?.route
+            assertWithMessage("Expected launch tab to be Categorygrid")
+                .that(initialRoute)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
+
+            composeTestRule.onRoot().performTouchInput { swipeRight() }
+            composeTestRule.waitForIdle()
+
+            val route = navController.currentBackStackEntry?.destination?.route
+            assertWithMessage("Expected swipe to be disabled and stay on categorygrid")
+                .that(route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
+        }
+
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @Test
+    fun testSwipeRightToPhotosWorksInEmbeddedWhenExpanded() =
+        testScope.runTest {
+            val info = EmbeddedPhotoPickerFeatureInfo.Builder().setLaunchTab(TAB_ALBUMS).build()
+
+            configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+            // Wait to load data and for the UI to update.
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            val initialRoute = navController.currentBackStackEntry?.destination?.route
+            assertWithMessage("Expected launch tab to be Categorygrid")
+                .that(initialRoute)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
+
+            composeTestRule.onRoot().performTouchInput { swipeRight() }
+            composeTestRule.waitForIdle()
+
+            val route = navController.currentBackStackEntry?.destination?.route
+            assertWithMessage("Expected swipe to navigate to Photogrid")
+                .that(route)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID.route)
         }
 
     @Test
@@ -1301,7 +1278,6 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
     )
@@ -1343,16 +1319,10 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
                     useUnmergedTree = true,
                 )
                 .assertIsNotDisplayed()
-            // Verify the lazy grid is displayed, there should be only one scrollable component
-            // which is the photo grid
-            composeTestRule
-                .onAllNodes(hasScrollAction(), useUnmergedTree = true)
-                .assertCountEquals(1)
         }
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
     )
@@ -1443,7 +1413,6 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
         Flags.FLAG_ENABLE_EMBEDDED_PICKER_EXPANDED_HIGHLIGHT_TYPE_API,
@@ -1516,7 +1485,6 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
         Flags.FLAG_ENABLE_EMBEDDED_PICKER_EXPANDED_HIGHLIGHT_TYPE_API,
@@ -1557,16 +1525,10 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
             composeTestRule
                 .onNode(hasText(testQuery), useUnmergedTree = true)
                 .assertIsNotDisplayed()
-            // Verify the lazy grid is displayed, there should be only one scrollable component
-            // which is the photo grid
-            composeTestRule
-                .onAllNodes(hasScrollAction(), useUnmergedTree = true)
-                .assertCountEquals(1)
         }
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
     )
@@ -1645,7 +1607,6 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
     )
@@ -1754,7 +1715,6 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
         Flags.FLAG_ENABLE_EMBEDDED_PICKER_EXPANDED_HIGHLIGHT_TYPE_API,
@@ -1860,12 +1820,11 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
             val backRoute = navController.currentBackStackEntry?.destination?.route
             assertWithMessage("Current destination should be the collections grid")
                 .that(backRoute)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
         }
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PICKER_HIGHLIGHT_SEARCH_RESULTS_APIS,
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
     )
@@ -1911,7 +1870,7 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH, Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER)
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER)
     fun testVoiceSearchInputIsNotAvailableInEmbedded() =
         testScope.runTest {
             configurationManager
@@ -1968,6 +1927,89 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
         }
 
     @Test
+    @EnableFlags( Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER)
+    fun testPhotoGridIsScrollableInEmbeddedExpandedMode() =
+        testScope.runTest {
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+            // Wait for the PhotoGridViewModel to load data and for the UI to update.
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Verify the photo grid is displayed and is scrollable in expanded mode.
+            assertMediaGridIsDisplayed()
+            composeTestRule
+                .onAllNodes(hasScrollAction(), useUnmergedTree = true)
+                .assertCountEquals(1)
+        }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER)
+    fun testPhotoGridIsNotScrollableInEmbeddedCollapsedMode() =
+        testScope.runTest {
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateCollapsed) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+            // Wait for the PhotoGridViewModel to load data and for the UI to update.
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Verify the photo grid is displayed, but there are no scrollable components
+            // in collapsed mode.
+            assertMediaGridIsDisplayed()
+            composeTestRule
+                .onAllNodes(hasScrollAction(), useUnmergedTree = true)
+                .assertCountEquals(0)
+        }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
+        Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_USAGE,
+    )
+    fun testPhotoGridIsScrollableInEmbeddedCollapsedMode_whenEnabledByCallingApp() =
+        testScope.runTest {
+            val info = EmbeddedPhotoPickerFeatureInfo.Builder().setCollapsedModeScrollingEnabled(true).build()
+
+            configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateCollapsed) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+            // Wait for the PhotoGridViewModel to load data and for the UI to update.
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Verify the photo grid is displayed and is scrollable in collapsed mode.
+            assertMediaGridIsDisplayed()
+            composeTestRule
+                .onAllNodes(hasScrollAction(), useUnmergedTree = true)
+                .assertCountEquals(1)
+        }
+
+    @Test
     @EnableFlags(
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
@@ -1978,6 +2020,51 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
             val uiParams = PhotoPickerUiCustomizationParams.Builder().build()
             val info =
                 EmbeddedPhotoPickerFeatureInfo.Builder().setUiCustomizationParams(uiParams).build()
+
+            configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            val mediaItem =
+                composeTestRule
+                    .onAllNodes(
+                        hasContentDescription(
+                            MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                            substring = true,
+                        )
+                    )
+                    .onFirst()
+            mediaItem.assertExists()
+
+            val size = mediaItem.fetchSemanticsNode().size
+            val ratio = size.width.toFloat() / size.height.toFloat()
+            assertWithMessage("Aspect ratio should be 1:1 when flag is disabled")
+                .that(ratio)
+                .isWithin(0.05f)
+                .of(1f)
+        }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testPhotoGridWithDefaultAspectRatioDisplaysSquareThumbnail_withEmbeddedUiCustomizationParam() =
+        testScope.runTest {
+            val uiParams = EmbeddedPhotoPickerUiCustomizationParams.Builder().build()
+            val info =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setEmbeddedUiCustomizationParams(uiParams)
+                    .build()
 
             configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
 
@@ -2028,6 +2115,56 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
                     .build()
             val info =
                 EmbeddedPhotoPickerFeatureInfo.Builder().setUiCustomizationParams(uiParams).build()
+
+            configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            val mediaItem =
+                composeTestRule
+                    .onAllNodes(
+                        hasContentDescription(
+                            MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                            substring = true,
+                        )
+                    )
+                    .onFirst()
+            mediaItem.assertExists()
+
+            val size = mediaItem.fetchSemanticsNode().size
+            val ratio = size.width.toFloat() / size.height.toFloat()
+            assertWithMessage("Aspect ratio should be 9:16")
+                .that(ratio)
+                .isWithin(0.05f)
+                .of(9f / 16f)
+        }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testPhotoGridWithCustomPortraitAspectRatioDisplaysPortraitThumbnail_withEmbeddedUiParam() =
+        testScope.runTest {
+            val uiParams =
+                EmbeddedPhotoPickerUiCustomizationParams.Builder()
+                    .setAspectRatio(
+                        EmbeddedPhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16
+                    )
+                    .build()
+            val info =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setEmbeddedUiCustomizationParams(uiParams)
+                    .build()
 
             configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
 
@@ -2172,8 +2309,80 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+        Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS,
     )
-    fun testPhotoGridItemWithDisabledReasonCannotBeSelectedInEmbedded() =
+    fun testPhotoGridItemWithDisabledReasonCannotBeSelectedInEmbedded_withFollowUps() =
+        testScope.runTest {
+            val maxFileSize = SIZE_100KB
+            val selectionParams =
+                PhotoPickerSelectionParams.Builder().setMaxMediaItemSizeInBytes(maxFileSize).build()
+            val mediaWithDisabledReason =
+                createImage(
+                    mediaId = "1",
+                    pickerId = 1L,
+                    selectionParams = selectionParams,
+                    sizeInBytes = 2 * maxFileSize,
+                )
+
+            val testDataService = dataService.get() as? TestDataServiceImpl
+            checkNotNull(testDataService) { "Expected a TestDataServiceImpl" }
+            testDataService.mediaList = listOf(mediaWithDisabledReason)
+
+            // Set the selection params in the feature info
+            val info =
+                EmbeddedPhotoPickerFeatureInfo.Builder().setSelectionParams(selectionParams).build()
+            configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
+            configurationManager.get().setCaller("com.android.test", 123, TEST_APP_LABEL)
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+
+            // Wait for the PhotoGridViewModel to load data and for the UI to update.
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            composeTestRule
+                .onNode(
+                    hasContentDescription(
+                        value = MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+                .performClick()
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Ensure the click handler did NOT update the selection.
+            assertWithMessage("Expected selection to be empty as item has disabled reason.")
+                .that(selection.get().snapshot().size)
+                .isEqualTo(0)
+
+            val resources = getTestableContext().resources
+            val expectedMessage =
+                resources.getString(
+                    R.string.photopicker_selection_max_media_item_size_error_kb_with_app_icon,
+                    maxFileSize / 1024,
+                )
+
+            assertSnackbarIsShown(expectedMessage, composeTestRule)
+        }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+    )
+    @DisableFlags(Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS)
+    fun testPhotoGridItemWithDisabledReasonCannotBeSelectedInEmbedded_withoutFollowUps() =
         testScope.runTest {
             val maxFileSize = SIZE_100KB
             val selectionParams =
@@ -2243,8 +2452,77 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
         Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+        Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS,
     )
-    fun testPhotoGridItemCannotBeSelectedWhenBatchSizeLimitIsExceededInEmbedded() {
+    fun testPhotoGridItemCannotBeSelectedWhenBatchSizeLimitIsExceededInEmbedded_withFollowUps() {
+        val maxBatchSize = 2 * SIZE_100KB
+        val selectionParams =
+            PhotoPickerSelectionParams.Builder()
+                .setMaxSelectionBatchSizeInBytes(maxBatchSize)
+                .build()
+
+        val item1 =
+            createImage(
+                mediaId = "1",
+                pickerId = 1L,
+                selectionParams = selectionParams,
+                sizeInBytes = SIZE_100KB,
+            )
+        val item2 =
+            createImage(
+                mediaId = "2",
+                pickerId = 2L,
+                selectionParams = selectionParams,
+                sizeInBytes = SIZE_100KB + 1,
+            )
+
+        val testDataService = dataService.get() as? TestDataServiceImpl
+        checkNotNull(testDataService) { "Expected a TestDataServiceImpl" }
+        testDataService.mediaList = listOf(item1, item2)
+
+        // Set the selection params in the feature info
+        val info =
+            EmbeddedPhotoPickerFeatureInfo.Builder().setSelectionParams(selectionParams).build()
+        configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
+        configurationManager.get().setCaller("com.android.test", 123, TEST_APP_LABEL)
+
+        testScope.runTest {
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+
+            // Wait for the PhotoGridViewModel to load data and for the UI to update.
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            assertMaxBatchSizeLimitEnforced()
+
+            val resources = getTestableContext().resources
+            val expectedMessage =
+                resources.getString(
+                    R.string.photopicker_selection_max_selection_batch_size_error_kb_with_app_icon,
+                    maxBatchSize / 1024,
+                )
+
+            assertSnackbarIsShown(expectedMessage, composeTestRule)
+        }
+    }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_EMBEDDED_PHOTOPICKER,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+    )
+    @DisableFlags(Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS)
+    fun testPhotoGridItemCannotBeSelectedWhenBatchSizeLimitIsExceededInEmbedded_withoutFollowUps() {
         val maxBatchSize = 2 * SIZE_100KB
         val selectionParams =
             PhotoPickerSelectionParams.Builder()
@@ -2372,5 +2650,139 @@ class EmbeddedFeaturesTest : EmbeddedPhotopickerFeatureBaseTest() {
             )
             .that(selection.get().snapshot().size)
             .isEqualTo(1)
+    }
+
+    @Test
+    fun testBackPress_notAtStartDestination_NavigatesToPreviousRoute() =
+        testScope.runTest {
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Verify we start in PHOTOS tab (photogrid)
+            assertWithMessage("Expected current route to be PHOTO_GRID")
+                .that(navController.currentBackStackEntry?.destination?.route)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID.route)
+
+            // Navigate to Category grid tab
+            val resources = getTestableContext().resources
+            val categoriesTabLabel =
+                resources.getString(R.string.photopicker_categories_nav_button_label)
+
+            composeTestRule
+                .onNodeWithText(categoriesTabLabel, ignoreCase = true, useUnmergedTree = true)
+                .performClick()
+
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            assertWithMessage("Expected current route to be CATEGORY_GRID")
+                .that(navController.currentBackStackEntry?.destination?.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
+
+            // Press back via UiDevice
+            val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            device.pressBack()
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            // Verify we are back in PHOTO_GRID
+            assertWithMessage("Expected current route to be PHOTO_GRID after back press")
+                .that(navController.currentBackStackEntry?.destination?.route)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID.route)
+        }
+
+    @Test
+    fun testBackPress_atPhotosStartDestination_notIntercepted() =
+        testScope.runTest {
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Verify we start in PHOTOS tab (PHOTO_GRID)
+            assertWithMessage("Expected current route to be PHOTO_GRID")
+                .that(navController.currentBackStackEntry?.destination?.route)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID.route)
+
+            // Press back via UiDevice
+            val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            device.pressBack()
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            // Verify we are still in PHOTO_GRID
+            assertWithMessage("Expected current route to be PHOTO_GRID after back press")
+                .that(navController.currentBackStackEntry?.destination?.route)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID.route)
+        }
+
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @Test
+    fun testBackPress_atAlbumsStartDestination_notIntercepted() =
+        testScope.runTest {
+            val info = EmbeddedPhotoPickerFeatureInfo.Builder().setLaunchTab(TAB_ALBUMS).build()
+            configurationManager.get().setEmbeddedPhotopickerFeatureInfo(info)
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalEmbeddedState provides testEmbeddedStateExpanded) {
+                    callEmbeddedPhotopickerApp(
+                        embeddedLifecycle = embeddedLifecycle.get(),
+                        featureManager = featureManager.get(),
+                        selection = selection.get(),
+                        events = events.get(),
+                    )
+                }
+            }
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Verify we start in Collections tab (CATEGORY_GRID)
+            assertWithMessage("Expected current route to be CATEGORY_GRID")
+                .that(navController.currentBackStackEntry?.destination?.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
+
+            // Press back via UiDevice
+            val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            device.pressBack()
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            // Verify we are still in CATEGORY_GRID
+            assertWithMessage("Expected current route to be CATEGORY_GRID after back press")
+                .that(navController.currentBackStackEntry?.destination?.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
+        }
+
+    /**
+     * Asserts that at least one media item in the photo grid is loaded and displayed.
+     */
+    private fun assertMediaGridIsDisplayed() {
+        composeTestRule
+            .onAllNodes(
+                hasContentDescription(
+                    value = MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                    substring = true,
+                )
+            )
+            .onFirst()
+            .assertIsDisplayed()
     }
 }

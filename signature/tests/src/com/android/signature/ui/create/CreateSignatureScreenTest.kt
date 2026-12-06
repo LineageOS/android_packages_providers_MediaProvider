@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -82,8 +83,8 @@ class CreateSignatureScreenTest {
     fun createSignatureScreen_displaysTabs() {
         val signatureDao = Mockito.mock(SignatureDao::class.java)
         whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(emptyList()))
-        val repository = SignatureRepository(signatureDao)
         val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
+        val repository = SignatureRepository(signatureDao, eventLogger)
         val viewModel = SignatureViewModel(repository, eventLogger)
 
         composeTestRule.runOnUiThread {
@@ -98,11 +99,32 @@ class CreateSignatureScreenTest {
     }
 
     @Test
+    fun createSignatureScreen_isScrollable() {
+        val signatureDao = Mockito.mock(SignatureDao::class.java)
+        whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(emptyList()))
+        val eventLogger =
+                Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
+        val repository = SignatureRepository(signatureDao, eventLogger)
+        val viewModel = SignatureViewModel(repository, eventLogger)
+
+        composeTestRule.runOnUiThread {
+            composeTestRule.activity.setContent {
+                CreateSignatureScreen(viewModel = viewModel, onSignatureCreated = {}, onCancel = {})
+            }
+        }
+
+        // Verify that there is at least one scrollable node (the main Column).
+        // This ensures the screen can be scrolled in landscape mode or when the keyboard is visible.
+        val scrollableNodes = composeTestRule.onAllNodes(hasScrollAction())
+        assertTrue(scrollableNodes.fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
     fun createSignatureScreen_switchesTabs() {
         val signatureDao = Mockito.mock(SignatureDao::class.java)
         whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(emptyList()))
-        val repository = SignatureRepository(signatureDao)
         val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
+        val repository = SignatureRepository(signatureDao, eventLogger)
         val viewModel = SignatureViewModel(repository, eventLogger)
 
         composeTestRule.runOnUiThread {
@@ -129,8 +151,8 @@ class CreateSignatureScreenTest {
     fun createSignatureScreen_cancel_triggersCallback() {
         val signatureDao = Mockito.mock(SignatureDao::class.java)
         whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(emptyList()))
-        val repository = SignatureRepository(signatureDao)
         val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
+        val repository = SignatureRepository(signatureDao, eventLogger)
         val viewModel = SignatureViewModel(repository, eventLogger)
         var cancelClicked = false
 
@@ -157,8 +179,8 @@ class CreateSignatureScreenTest {
         runBlocking {
             whenever(signatureDao.insertSignature(any())).thenThrow(RuntimeException("Save failed"))
         }
-        val repository = SignatureRepository(signatureDao)
         val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
+        val repository = SignatureRepository(signatureDao, eventLogger)
         val viewModel = SignatureViewModel(repository, eventLogger)
 
         composeTestRule.runOnUiThread {
@@ -186,8 +208,8 @@ class CreateSignatureScreenTest {
         runBlocking {
             whenever(signatureDao.insertSignature(any())).thenThrow(RuntimeException("Save failed"))
         }
-        val repository = SignatureRepository(signatureDao)
         val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
+        val repository = SignatureRepository(signatureDao, eventLogger)
         val viewModel = SignatureViewModel(repository, eventLogger)
 
         composeTestRule.runOnUiThread {
@@ -220,8 +242,8 @@ class CreateSignatureScreenTest {
         runBlocking {
             whenever(signatureDao.insertSignature(any())).thenThrow(RuntimeException("Save failed"))
         }
-        val repository = SignatureRepository(signatureDao)
         val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
+        val repository = SignatureRepository(signatureDao, eventLogger)
         val viewModel = SignatureViewModel(repository, eventLogger)
 
         // Create dummy image

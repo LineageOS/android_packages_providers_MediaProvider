@@ -19,11 +19,14 @@ package com.android.providers.media.photopicker.sync;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markAlbumMediaSyncAsComplete;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markAllMediaInMediaSetsSyncAsComplete;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markAllSearchResultsSyncAsComplete;
+import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markAlbumsSyncAsComplete;
+import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markCategoriesSyncAsComplete;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markMediaInMediaSetSyncAsComplete;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markMediaSetsSyncAsComplete;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markSearchResultsSyncAsComplete;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.markSyncAsComplete;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.trackNewAlbumMediaSyncRequests;
+import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.trackNewCategoriesAndAlbumsSyncRequest;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.trackNewMediaInMediaSetSyncRequest;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.trackNewMediaSetsSyncRequest;
 import static com.android.providers.media.photopicker.sync.SyncTrackerRegistry.trackNewSearchResultsSyncRequests;
@@ -38,6 +41,7 @@ import android.util.Log;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.work.Constraints;
 import androidx.work.Data;
 import androidx.work.ExistingPeriodicWorkPolicy;
@@ -52,6 +56,7 @@ import androidx.work.Worker;
 
 import com.android.modules.utils.BackgroundThread;
 import com.android.providers.media.ConfigStore;
+import com.android.providers.media.WorkManagerInitializer;
 import com.android.providers.media.flags.Flags;
 import com.android.providers.media.photopicker.data.PickerSyncRequestExtras;
 import com.android.providers.media.photopicker.v2.model.MediaInMediaSetSyncRequestParams;
@@ -115,18 +120,24 @@ public class PickerSyncManager {
     @Retention(RetentionPolicy.SOURCE)
     public @interface SearchCacheResetType {}
 
-    static final String SYNC_WORKER_INPUT_AUTHORITY = "INPUT_AUTHORITY";
-    static final String SYNC_WORKER_INPUT_SYNC_SOURCE = "INPUT_SYNC_TYPE";
+    @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
+    public static final String SYNC_WORKER_INPUT_AUTHORITY = "INPUT_AUTHORITY";
+    @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
+    public static final String SYNC_WORKER_INPUT_SYNC_SOURCE = "INPUT_SYNC_TYPE";
     static final String SYNC_WORKER_INPUT_RESET_TYPE = "INPUT_RESET_TYPE";
     static final String SYNC_WORKER_INPUT_ALBUM_ID = "INPUT_ALBUM_ID";
     static final String SYNC_WORKER_INPUT_SEARCH_REQUEST_ID = "INPUT_SEARCH_REQUEST_ID";
     static final String SYNC_WORKER_INPUT_CATEGORY_ID = "INPUT_CATEGORY_ID";
     static final String SYNC_WORKER_INPUT_MEDIA_SET_ID = "INPUT_MEDIA_SET_ID";
     static final String SYNC_WORKER_INPUT_MEDIA_SET_PICKER_ID = "INPUT_MEDIA_SET_PICKER_ID";
+    @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
+    public static final String SYNC_WORKER_INPUT_ALLOWED_PROVIDERS = "INPUT_ALLOWED_PROVIDERS";
+    static final String SYNC_WORKER_INPUT_INTENT_ACTION = "INPUT_INTENT_ACTION";
+    static final String SYNC_WORKER_INPUT_CALLING_UID = "INPUT_CALLING_UID";
     static final String SYNC_WORKER_TAG_IS_PERIODIC = "PERIODIC";
     static final long PROACTIVE_SYNC_DELAY_MS = 1500;
     private static final int SYNC_MEDIA_PERIODIC_WORK_INTERVAL = 4; // Time unit is hours.
-    private static final int RESET_ALBUM_MEDIA_PERIODIC_WORK_INTERVAL = 12; // Time unit is hours.
+    private static final int RESET_DATABASE_PERIODIC_WORK_INTERVAL = 12; // Time unit is hours.
     private static final int ENQUEUE_MAX_WAIT_TIME_SECONDS = 10;
     // Time unit is days.
     private static final int RESET_SEARCH_SUGGESTIONS_PERIODIC_WORK_INTERVAL = 1;
@@ -144,9 +155,12 @@ public class PickerSyncManager {
     public static final String IMMEDIATE_CLOUD_MEDIA_SETS_SYNC_WORK_NAME;
     public static final String IMMEDIATE_LOCAL_MEDIA_IN_MEDIA_SET_SYNC_WORK_NAME;
     public static final String IMMEDIATE_CLOUD_MEDIA_IN_MEDIA_SET_SYNC_WORK_NAME;
+    public static final String IMMEDIATE_LOCAL_CATEGORIES_AND_ALBUMS_SYNC_WORK_NAME;
+    public static final String IMMEDIATE_CLOUD_CATEGORIES_AND_ALBUMS_SYNC_WORK_NAME;
     public static final String SEARCH_CACHE_RESET_WORK_NAME;
     public static final String PERIODIC_SEARCH_SUGGESTIONS_RESET_WORK_NAME;
     public static final String PERIODIC_ALBUM_RESET_WORK_NAME;
+    public static final String PERIODIC_DATABASE_RESET_WORK_NAME;
     private static final String ENDLESS_WORK_NAME;
     public static final String IMMEDIATE_GRANTS_SYNC_WORK_NAME;
     public static final String SHOULD_SYNC_GRANTS;
@@ -159,12 +173,15 @@ public class PickerSyncManager {
         final String syncSearchResultsImmediatePrefix = "SYNC_SEARCH_RESULTS_IMMEDIATE_";
         final String syncMediaSetsImmediatePrefix = "SYNC_MEDIA_SETS_IMMEDIATE_";
         final String syncMediaInMediaSetImmediatePrefix = "SYNC_MEDIA_IN_MEDIA_SET_IMMEDIATE";
+        final String syncCategoriesAndAlbumsImmediatePrefix =
+                "SYNC_CATEGORIES_AND_ALBUMS_IMMEDIATE_";
         final String syncAllSuffix = "ALL";
         final String syncLocalSuffix = "LOCAL";
         final String syncCloudSuffix = "CLOUD";
         final String syncGrantsSuffix = "GRANTS";
 
         PERIODIC_ALBUM_RESET_WORK_NAME = "RESET_ALBUM_MEDIA_PERIODIC";
+        PERIODIC_DATABASE_RESET_WORK_NAME = "RESET_DATABASE_PERIODIC";
         PERIODIC_SYNC_WORK_NAME = syncPeriodicPrefix + syncAllSuffix;
         PROACTIVE_LOCAL_SYNC_WORK_NAME = syncProactivePrefix + syncLocalSuffix;
         PROACTIVE_SYNC_WORK_NAME = syncProactivePrefix + syncAllSuffix;
@@ -182,6 +199,10 @@ public class PickerSyncManager {
                 syncMediaInMediaSetImmediatePrefix + syncLocalSuffix;
         IMMEDIATE_CLOUD_MEDIA_IN_MEDIA_SET_SYNC_WORK_NAME =
                 syncMediaInMediaSetImmediatePrefix + syncCloudSuffix;
+        IMMEDIATE_LOCAL_CATEGORIES_AND_ALBUMS_SYNC_WORK_NAME =
+                syncCategoriesAndAlbumsImmediatePrefix + syncLocalSuffix;
+        IMMEDIATE_CLOUD_CATEGORIES_AND_ALBUMS_SYNC_WORK_NAME =
+                syncCategoriesAndAlbumsImmediatePrefix + syncCloudSuffix;
         SEARCH_CACHE_RESET_WORK_NAME = "SEARCH_CACHE_FULL_RESET";
         PERIODIC_SEARCH_SUGGESTIONS_RESET_WORK_NAME = "RESET_SEARCH_SUGGESTIONS";
         ENDLESS_WORK_NAME = "ENDLESS_WORK";
@@ -189,12 +210,20 @@ public class PickerSyncManager {
         EXTRA_MIME_TYPES = "mime_types";
     }
 
-    private final WorkManager mWorkManager;
+    @Nullable private final WorkManager mWorkManager;
     private final Context mContext;
 
-    public PickerSyncManager(@NonNull WorkManager workManager, @NonNull Context context) {
-        mWorkManager = requireNonNull(workManager);
+    public PickerSyncManager(@Nullable WorkManager workManager, @NonNull Context context) {
+        mWorkManager = workManager;
         mContext = requireNonNull(context);
+    }
+
+    @Nullable
+    private WorkManager getWorkManager() {
+        if (mWorkManager != null) {
+            return mWorkManager;
+        }
+        return WorkManagerInitializer.getWorkManager(mContext);
     }
 
     /**
@@ -242,24 +271,31 @@ public class PickerSyncManager {
      * the cloud photopicker experiment is currently enabled.
      */
     private void setUpPeriodicWork(@NonNull ConfigStore configStore) {
+        requireNonNull(configStore);
+        WorkManager workManager = getWorkManager();
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, "
+                    + "cannot proceed with scheduling or cancelling periodic work.");
+            return;
+        }
         try {
-            requireNonNull(configStore);
-
             if (configStore.isCloudMediaInPhotoPickerEnabled()) {
                 PickerSyncNotificationHelper.createNotificationChannel(mContext);
 
                 schedulePeriodicSyncs();
-                schedulePeriodicAlbumReset();
             } else {
                 // Disable any scheduled ongoing work if the feature is disabled.
-                mWorkManager.cancelUniqueWork(PERIODIC_SYNC_WORK_NAME);
-                mWorkManager.cancelUniqueWork(PERIODIC_ALBUM_RESET_WORK_NAME);
+                workManager.cancelUniqueWork(PERIODIC_SYNC_WORK_NAME);
             }
+
+            // Cancel legacy worker for purging stale rows from the database.
+            workManager.cancelUniqueWork(PERIODIC_ALBUM_RESET_WORK_NAME);
+            schedulePeriodicDatabaseReset();
 
             if (Flags.enablePhotopickerSearch()) {
                 schedulePeriodicSearchSuggestionsReset();
             } else {
-                mWorkManager.cancelUniqueWork(PERIODIC_SEARCH_SUGGESTIONS_RESET_WORK_NAME);
+                workManager.cancelUniqueWork(PERIODIC_SEARCH_SUGGESTIONS_RESET_WORK_NAME);
             }
         } catch (RuntimeException e) {
             Log.e(TAG, "Could not schedule periodic work", e);
@@ -276,13 +312,18 @@ public class PickerSyncManager {
      * <p>{@see b/314863434 for additional context.}
      */
     private void setUpEndlessWork() {
+        WorkManager workManager = getWorkManager();
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, skipping setUpEndlessWork");
+            return;
+        }
 
         OneTimeWorkRequest request =
                 new OneTimeWorkRequest.Builder(EndlessWorker.class)
                         .setInitialDelay(365, TimeUnit.DAYS)
                         .build();
 
-        mWorkManager.enqueueUniqueWork(
+        workManager.enqueueUniqueWork(
                 ENDLESS_WORK_NAME, ExistingWorkPolicy.KEEP, request);
         Log.d(TAG, "EndlessWorker has been enqueued");
     }
@@ -297,7 +338,12 @@ public class PickerSyncManager {
         try {
             // Note that the first execution of periodic work happens immediately or as soon as the
             // given Constraints are met.
-            final Operation enqueueOperation = mWorkManager
+            WorkManager workManager = getWorkManager();
+            if (workManager == null) {
+                Log.e(TAG, "WorkManager is null, cannot enqueue periodic syncs");
+                return;
+            }
+            final Operation enqueueOperation = workManager
                     .enqueueUniquePeriodicWork(
                             PERIODIC_SYNC_WORK_NAME,
                             ExistingPeriodicWorkPolicy.KEEP,
@@ -328,8 +374,13 @@ public class PickerSyncManager {
         try {
             // Note that the first execution of periodic work happens immediately or as soon
             // as the given Constraints are met.
+            WorkManager workManager = getWorkManager();
+            if (workManager == null) {
+                Log.e(TAG, "WorkManager is null, cannot enqueue periodic album reset");
+                return;
+            }
             Operation enqueueOperation =
-                    mWorkManager.enqueueUniquePeriodicWork(
+                    workManager.enqueueUniquePeriodicWork(
                             PERIODIC_ALBUM_RESET_WORK_NAME,
                             ExistingPeriodicWorkPolicy.KEEP,
                             periodicAlbumResetRequest);
@@ -343,12 +394,43 @@ public class PickerSyncManager {
     }
 
     /**
+     * Enqueues a request to reset cache from database that cannot be re-used in new Photopicker
+     * sessions. Only run when the device is idle.
+     */
+    public void schedulePeriodicDatabaseReset() {
+        Log.i(TAG, "Scheduling Picker Database Reset");
+
+        final PeriodicWorkRequest resetRequest = getPeriodicDatabaseResetRequest();
+
+        try {
+            WorkManager workManager = getWorkManager();
+            if (workManager == null) {
+                Log.e(TAG, "WorkManager is null, cannot enqueue periodic database reset");
+                return;
+            }
+
+            workManager.enqueueUniquePeriodicWork(
+                    PERIODIC_DATABASE_RESET_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    resetRequest);
+        } catch (CancellationException e) {
+            Log.e(TAG, "Could not enqueue periodic picker database resets request", e);
+        }
+    }
+
+
+    /**
      * Use this method for proactive syncs. The sync might take a while to start. Some device state
      * conditions may apply before the sync can start like battery level etc.
      *
      * @param localOnly - whether the proactive sync should only sync with the local provider.
      */
     public void syncMediaProactively(Boolean localOnly) {
+        WorkManager workManager = getWorkManager();
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, cannot enqueue proactive sync");
+            return;
+        }
 
         final int syncSource = localOnly ? SYNC_LOCAL_ONLY : SYNC_LOCAL_AND_CLOUD;
         final String workName =
@@ -359,7 +441,7 @@ public class PickerSyncManager {
 
         // Don't wait for the sync operation to enqueue so that Picker sync enqueue
         // requests in order to avoid adding latency to critical MP code paths.
-        mWorkManager.enqueueUniqueWork(workName, ExistingWorkPolicy.KEEP, syncRequest);
+        workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.KEEP, syncRequest);
     }
 
     /**
@@ -387,6 +469,7 @@ public class PickerSyncManager {
         if (!pickerSyncRequestExtras.shouldSyncLocalOnlyData()) {
             syncMediaImmediately(PickerSyncManager.SYNC_CLOUD_ONLY, IMMEDIATE_CLOUD_SYNC_WORK_NAME);
         }
+
     }
 
     /**
@@ -402,22 +485,32 @@ public class PickerSyncManager {
                 )
         );
 
+        // If shouldSyncGrants is false, this is only for clearing the table and doesn't need to
+        // be expedited.
         final OneTimeWorkRequest syncRequestForGrants =
-                buildOneTimeWorkerRequest(ImmediateGrantsSyncWorker.class, inputData);
+                buildOneTimeWorkerRequest(
+                        ImmediateGrantsSyncWorker.class, inputData, shouldSyncGrants);
 
         // Track the new sync request(s)
         trackNewSyncRequests(PickerSyncManager.SYNC_MEDIA_GRANTS, syncRequestForGrants.getId());
 
         // Enqueue grants sync request
         try {
-            final Operation enqueueOperation = mWorkManager
+            WorkManager workManager = getWorkManager();
+            if (workManager == null) {
+                Log.e(TAG, "WorkManager is null, cannot enqueue picker grants sync request");
+                markSyncAsComplete(PickerSyncManager.SYNC_MEDIA_GRANTS,
+                        syncRequestForGrants.getId());
+                return;
+            }
+            final Operation enqueueOperation = workManager
                     .enqueueUniqueWork(workName, ExistingWorkPolicy.APPEND_OR_REPLACE,
                             syncRequestForGrants);
 
             // Check that the request has been successfully enqueued.
             enqueueOperation.getResult().get(ENQUEUE_MAX_WAIT_TIME_SECONDS, TimeUnit.SECONDS);
         } catch (Exception e) {
-            Log.e(TAG, "Could not enqueue expedited picker grants sync request", e);
+            Log.e(TAG, "Could not enqueue picker grants sync request", e);
             markSyncAsComplete(PickerSyncManager.SYNC_MEDIA_GRANTS,
                     syncRequestForGrants.getId());
         }
@@ -429,14 +522,21 @@ public class PickerSyncManager {
     private void syncMediaImmediately(@SyncSource int syncSource, @NonNull String workName) {
         final Data inputData = new Data(Map.of(SYNC_WORKER_INPUT_SYNC_SOURCE, syncSource));
         final OneTimeWorkRequest syncRequest =
-                buildOneTimeWorkerRequest(ImmediateSyncWorker.class, inputData);
+                buildOneTimeWorkerRequest(
+                        ImmediateSyncWorker.class, inputData, /* isExpedited= */ true);
 
         // Track the new sync request(s)
         trackNewSyncRequests(syncSource, syncRequest.getId());
 
         // Enqueue local or cloud sync request
         try {
-            final Operation enqueueOperation = mWorkManager
+            WorkManager workManager = getWorkManager();
+            if (workManager == null) {
+                Log.e(TAG, "WorkManager is null, cannot enqueue expedited picker sync request");
+                markSyncAsComplete(syncSource, syncRequest.getId());
+                return;
+            }
+            final Operation enqueueOperation = workManager
                     .enqueueUniqueWork(workName, ExistingWorkPolicy.APPEND_OR_REPLACE, syncRequest);
 
             // Check that the request has been successfully enqueued.
@@ -476,9 +576,11 @@ public class PickerSyncManager {
                                 SYNC_WORKER_INPUT_RESET_TYPE, SYNC_RESET_ALBUM,
                                 SYNC_WORKER_INPUT_ALBUM_ID, albumId));
         final OneTimeWorkRequest resetRequest =
-                buildOneTimeWorkerRequest(MediaResetWorker.class, inputData);
+                buildOneTimeWorkerRequest(
+                        MediaResetWorker.class, inputData, /* isExpedited= */ true);
         final OneTimeWorkRequest syncRequest =
-                buildOneTimeWorkerRequest(ImmediateAlbumSyncWorker.class, inputData);
+                buildOneTimeWorkerRequest(
+                        ImmediateAlbumSyncWorker.class, inputData, /* isExpedited= */ true);
 
         // Track the new sync request(s)
         trackNewAlbumMediaSyncRequests(syncSource, resetRequest.getId());
@@ -486,8 +588,15 @@ public class PickerSyncManager {
 
         // Enqueue local or cloud sync requests
         try {
+            WorkManager workManager = getWorkManager();
+            if (workManager == null) {
+                Log.e(TAG, "WorkManager is null, cannot enqueue expedited picker sync request");
+                markAlbumMediaSyncAsComplete(syncSource, resetRequest.getId());
+                markAlbumMediaSyncAsComplete(syncSource, syncRequest.getId());
+                return;
+            }
             final Operation enqueueOperation =
-                    mWorkManager
+                    workManager
                             .beginUniqueWork(
                                     IMMEDIATE_ALBUM_SYNC_WORK_NAME,
                                     ExistingWorkPolicy.APPEND_OR_REPLACE,
@@ -556,7 +665,14 @@ public class PickerSyncManager {
 
             // Enqueue local or cloud sync request
             try {
-                final Operation enqueueOperation = mWorkManager.enqueueUniqueWork(
+                WorkManager workManager = getWorkManager();
+                if (workManager == null) {
+                    Log.e(TAG, "WorkManager is null, "
+                            + "cannot enqueue expedited search results sync request");
+                    markSearchResultsSyncAsComplete(syncSource, syncRequest.getId());
+                    return;
+                }
+                final Operation enqueueOperation = workManager.enqueueUniqueWork(
                         workName,
                         ExistingWorkPolicy.REPLACE,
                         syncRequest);
@@ -578,6 +694,12 @@ public class PickerSyncManager {
      * @param cloudAuthority Cloud authority might be null if there was an error in getting it.
      */
     public void resetCloudSearchCache(@Nullable String cloudAuthority) {
+        WorkManager workManager = getWorkManager();
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, cannot enqueue search results cloud reset request");
+            return;
+        }
+
         final Map<String, Object> inputMap = new HashMap<>();
         inputMap.put(SYNC_WORKER_INPUT_SYNC_SOURCE, SYNC_CLOUD_ONLY);
         inputMap.put(SYNC_WORKER_INPUT_RESET_TYPE, SEARCH_PARTIAL_CACHE_RESET);
@@ -587,7 +709,8 @@ public class PickerSyncManager {
         final Data inputData = new Data(inputMap);
 
         final OneTimeWorkRequest syncRequest =
-                buildOneTimeWorkerRequest(SearchResetWorker.class, inputData);
+                buildOneTimeWorkerRequest(
+                        SearchResetWorker.class, inputData, /* isExpedited= */ true);
 
         try {
             Log.d(TAG, "Scheduling cloud search results reset request.");
@@ -595,7 +718,7 @@ public class PickerSyncManager {
             // Enqueue cloud search reset request with the ExistingWorkPolicy as REPLACE so
             // that any currently running synced will be cancelled. Don't wait to check the
             // results of the enqueue operation because this runs the critical path.
-            mWorkManager.enqueueUniqueWork(
+            workManager.enqueueUniqueWork(
                     IMMEDIATE_CLOUD_SEARCH_SYNC_WORK_NAME,
                     ExistingWorkPolicy.REPLACE,
                     syncRequest);
@@ -608,6 +731,13 @@ public class PickerSyncManager {
      * Schedules work to reset all search results cache after some delay from the search database.
      */
     public void delayedResetSearchCache() {
+        WorkManager workManager = getWorkManager();
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, "
+                    + "cannot enqueue search results full cache reset request");
+            return;
+        }
+
         final Data inputData =
                 new Data(Map.of(
                         SYNC_WORKER_INPUT_RESET_TYPE, SEARCH_RESULTS_FULL_CACHE_RESET,
@@ -619,7 +749,7 @@ public class PickerSyncManager {
         // prevent search requests from clearing when the user is using PhotoPicker search feature.
         try {
             Log.d(TAG, "Scheduling delayed search results full cache reset request.");
-            mWorkManager.enqueueUniqueWork(
+            workManager.enqueueUniqueWork(
                     SEARCH_CACHE_RESET_WORK_NAME,
                     ExistingWorkPolicy.KEEP,
                     syncRequest);
@@ -641,8 +771,14 @@ public class PickerSyncManager {
                 getPeriodicSearchSuggestionsResetRequest(inputData);
 
         try {
+            WorkManager workManager = getWorkManager();
+            if (workManager == null) {
+                Log.e(TAG, "WorkManager is null, "
+                        + "cannot enqueue periodic search suggestions request");
+                return;
+            }
             Operation enqueueOperation =
-                    mWorkManager.enqueueUniquePeriodicWork(
+                    workManager.enqueueUniquePeriodicWork(
                             PERIODIC_SEARCH_SUGGESTIONS_RESET_WORK_NAME,
                             ExistingPeriodicWorkPolicy.KEEP,
                             syncRequest);
@@ -680,7 +816,8 @@ public class PickerSyncManager {
         }
         final Data syncRequestInputData = new Data(syncRequestInputMap);
         final OneTimeWorkRequest syncRequest =
-                buildOneTimeWorkerRequest(MediaSetsSyncWorker.class, syncRequestInputData);
+                buildOneTimeWorkerRequest(
+                        MediaSetsSyncWorker.class, syncRequestInputData, /* isExpedited= */ true);
 
         // Create media sets reset request. MediaSets sync are non-resumable.
         // It's fine to delete the entire cache before a new set is triggered for the given
@@ -696,7 +833,8 @@ public class PickerSyncManager {
         resetRequestInputMap.put(SYNC_WORKER_INPUT_AUTHORITY, requestParams.getAuthority());
         final Data resetRequestInputData = new Data(resetRequestInputMap);
         final OneTimeWorkRequest resetRequest =
-                buildOneTimeWorkerRequest(MediaSetsResetWorker.class, resetRequestInputData);
+                buildOneTimeWorkerRequest(
+                        MediaSetsResetWorker.class, resetRequestInputData, /* isExpedited= */ true);
 
         // Track the new requests
         trackNewMediaSetsSyncRequest(syncSource, resetRequest.getId());
@@ -707,7 +845,14 @@ public class PickerSyncManager {
                 : IMMEDIATE_CLOUD_MEDIA_SETS_SYNC_WORK_NAME;
         // Enqueue local or cloud sync request
         try {
-            final Operation enqueueOperation = mWorkManager
+            WorkManager workManager = getWorkManager();
+            if (workManager == null) {
+                Log.e(TAG, "WorkManager is null, cannot enqueue expedited media sets sync request");
+                markMediaSetsSyncAsComplete(syncSource, resetRequest.getId());
+                markMediaSetsSyncAsComplete(syncSource, syncRequest.getId());
+                return;
+            }
+            final Operation enqueueOperation = workManager
                     .beginUniqueWork(
                             workName,
                             ExistingWorkPolicy.APPEND_OR_REPLACE,
@@ -775,7 +920,14 @@ public class PickerSyncManager {
 
             // Enqueue local or cloud sync request
             try {
-                final Operation enqueueOperation = mWorkManager.enqueueUniqueWork(
+                WorkManager workManager = getWorkManager();
+                if (workManager == null) {
+                    Log.e(TAG, "WorkManager is null, "
+                            + "cannot enqueue expedited media in media set sync request");
+                    markMediaInMediaSetSyncAsComplete(syncSource, syncRequest.getId());
+                    return;
+                }
+                final Operation enqueueOperation = workManager.enqueueUniqueWork(
                         workName,
                         ExistingWorkPolicy.REPLACE,
                         syncRequest
@@ -790,10 +942,72 @@ public class PickerSyncManager {
         }
     }
 
+    /**
+     * Creates OneTimeWork request for syncing categories and albums immediately in
+     * background.
+     */
+    public void syncCategoriesAndAlbumsImmediately(boolean isLocal, @NonNull String authority,
+            @NonNull List<String> providers, @Nullable String[] mimeTypes,
+            @Nullable String intentAction, int callingUid) {
+        requireNonNull(authority);
+        requireNonNull(providers);
+
+        final WorkManager workManager = getWorkManager();
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, cannot enqueue categories and albums sync request.");
+            return;
+        }
+
+        final int syncSource = isLocal ? SYNC_LOCAL_ONLY : SYNC_CLOUD_ONLY;
+        final String workName = isLocal ? IMMEDIATE_LOCAL_CATEGORIES_AND_ALBUMS_SYNC_WORK_NAME
+                : IMMEDIATE_CLOUD_CATEGORIES_AND_ALBUMS_SYNC_WORK_NAME;
+
+        final Map<String, Object> inputMap = new HashMap<>();
+        inputMap.put(SYNC_WORKER_INPUT_AUTHORITY, authority);
+        inputMap.put(SYNC_WORKER_INPUT_SYNC_SOURCE, syncSource);
+        inputMap.put(SYNC_WORKER_INPUT_ALLOWED_PROVIDERS, providers.toArray(new String[0]));
+        if (mimeTypes != null) {
+            inputMap.put(EXTRA_MIME_TYPES, mimeTypes);
+        }
+        if (intentAction != null) {
+            inputMap.put(SYNC_WORKER_INPUT_INTENT_ACTION, intentAction);
+        }
+        inputMap.put(SYNC_WORKER_INPUT_CALLING_UID, callingUid);
+        final Data inputData = new Data(inputMap);
+
+        final OneTimeWorkRequest syncRequest =
+                new OneTimeWorkRequest.Builder(CategoriesAndAlbumsSyncWorker.class)
+                        .setInputData(inputData)
+                        .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                        .build();
+
+        trackNewCategoriesAndAlbumsSyncRequest(syncSource, syncRequest.getId());
+
+        try {
+            // Deliberately do not wait for enqueue to finish to return early
+            workManager.enqueueUniqueWork(
+                    workName,
+                    ExistingWorkPolicy.APPEND_OR_REPLACE,
+                    syncRequest
+            );
+        } catch (Exception e) {
+            Log.e(TAG, "Could not enqueue categories and albums sync request. syncSource: "
+                    + syncSource, e);
+            markAlbumsSyncAsComplete(syncSource, syncRequest.getId());
+            markCategoriesSyncAsComplete(syncSource, syncRequest.getId());
+        }
+    }
+
+
     private boolean isWorkPendingForTag(@NonNull String tag)
             throws InterruptedException, ExecutionException,
             CancellationException, TimeoutException {
-        ListenableFuture<List<WorkInfo>> future = mWorkManager.getWorkInfosByTag(tag);
+        WorkManager workManager = getWorkManager();
+        if (workManager == null) {
+            Log.e(TAG, "WorkManager is null, assuming no work is pending for tag: " + tag);
+            return false;
+        }
+        ListenableFuture<List<WorkInfo>> future = workManager.getWorkInfosByTag(tag);
         List<WorkInfo> workInfos = future.get(10, TimeUnit.SECONDS);
         for (WorkInfo workInfo : workInfos) {
             if (!workInfo.getState().isFinished()) {
@@ -805,17 +1019,15 @@ public class PickerSyncManager {
 
     @NonNull
     private OneTimeWorkRequest buildOneTimeWorkerRequest(
-            @NonNull Class<? extends Worker> workerClass, Data inputData) {
+            @NonNull Class<? extends Worker> workerClass, Data inputData, boolean isExpedited) {
+        OneTimeWorkRequest.Builder builder = new OneTimeWorkRequest.Builder(workerClass);
         if (inputData != null) {
-            return new OneTimeWorkRequest.Builder(workerClass)
-                    .setInputData(inputData)
-                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                    .build();
-        } else {
-            return new OneTimeWorkRequest.Builder(workerClass)
-                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                    .build();
+            builder.setInputData(inputData);
         }
+        if (isExpedited) {
+            builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST);
+        }
+        return builder.build();
     }
 
     @NonNull
@@ -832,11 +1044,22 @@ public class PickerSyncManager {
 
         return new PeriodicWorkRequest.Builder(
                         MediaResetWorker.class,
-                        RESET_ALBUM_MEDIA_PERIODIC_WORK_INTERVAL,
+                        RESET_DATABASE_PERIODIC_WORK_INTERVAL,
                         TimeUnit.HOURS)
                 .setInputData(inputData)
                 .setConstraints(getRequiresChargingAndIdleConstraints())
                 .addTag(SYNC_WORKER_TAG_IS_PERIODIC)
+                .build();
+    }
+
+    @NonNull
+    private PeriodicWorkRequest getPeriodicDatabaseResetRequest() {
+
+        return new PeriodicWorkRequest.Builder(
+                    PickerDatabaseResetWorker.class,
+                    RESET_DATABASE_PERIODIC_WORK_INTERVAL,
+                    TimeUnit.HOURS)
+                .setConstraints(getRequiresChargingAndIdleConstraints())
                 .build();
     }
 

@@ -63,8 +63,14 @@ interface Event {
      *
      * @see [SnackbarFeature] for snackbar implementation details.
      */
-    data class ShowSnackbarMessage(override val dispatcherToken: String, val message: String) :
-        Event
+    data class ShowSnackbarMessage(
+        override val dispatcherToken: String,
+        val message: String,
+        val isSelectionParams: Boolean = false,
+    ) : Event
+
+    /** For dismissing any snackbar that is currently visible to the user. */
+    data class DismissSnackbar(override val dispatcherToken: String) : Event
 
     // Each of the following data classes is an Event representation of their corresponding
     // atom proto
@@ -83,6 +89,8 @@ interface Event {
         val profileSwitchButtonVisible: Boolean,
         val pickerMode: Telemetry.PickerMode,
         val pickerCloseMethod: Telemetry.PickerCloseMethod,
+        val locationButtonInitialState: Telemetry.LocationSharingState,
+        val locationButtonFinalState: Telemetry.LocationSharingState,
     ) : Event
 
     /**
@@ -105,6 +113,23 @@ interface Event {
         val isLocalSearchEnabled: Boolean,
         val isTranscodingRequested: Boolean,
         val highlightQuery: Telemetry.HighlightQuery,
+        val thumbnailAspectRatio: Telemetry.ThumbnailAspectRatio,
+        val isCollapsedModeScrollingEnabledInEmbedded: Boolean,
+        val isSelectionBarVisibleInExpandedModeInEmbedded: Boolean,
+        val isLocationMetadataRequested: Boolean,
+    ) : Event
+
+    /** Logs details about the selection params set by the app */
+    data class ReportPhotopickerSelectionParams(
+        override val dispatcherToken: String,
+        val sessionId: Int,
+        val maxMediaItemSizeInBytes: Long,
+        val maxVideoDurationNanos: Long,
+        val minVideoDurationNanos: Long,
+        val maxMediaItemResolutionInPixels: Long,
+        val minMediaItemResolutionInPixels: Long,
+        val mimeTypes: Telemetry.MediaType,
+        val maxSelectionBatchSizeInBytes: Long,
     ) : Event
 
     /**
@@ -251,6 +276,21 @@ interface Event {
         val colorTransfer: Int,
         val colorStandard: Int,
         val mimeType: Int,
+    ) : Event
+
+    /** Logs information about the transcoding image */
+    data class ReportTranscodingImageDetails(
+        override val dispatcherToken: String,
+        /**
+         * Unique ID representing a single PhotoPicker session. Persists only for the lifetime of
+         * the PhotoPicker activity.
+         */
+        val sessionId: Int,
+        val width: Int,
+        val height: Int,
+        val sizeBytes: Long,
+        val mimeType: Int,
+        val transcodedSizeBytes: Long = -1L,
     ) : Event
 
     /** Logs information about the search bar state */
@@ -468,6 +508,22 @@ interface Telemetry {
     }
 
     /*
+    Different Image mime types
+    */
+    enum class ImageMimeType(val type: Int) {
+        UNKNOWN(
+            MediaProviderStatsLog
+                .PHOTOPICKER_IMAGE_TRANSCODING_DETAILS_LOGGED__MIME_TYPE__MIME_IMAGE_UNSPECIFIED
+        ),
+        HEIF(
+            MediaProviderStatsLog.PHOTOPICKER_IMAGE_TRANSCODING_DETAILS_LOGGED__MIME_TYPE__MIME_HEIF
+        ),
+        HEIC(
+            MediaProviderStatsLog.PHOTOPICKER_IMAGE_TRANSCODING_DETAILS_LOGGED__MIME_TYPE__MIME_HEIC
+        ),
+    }
+
+    /*
     Different picker tabs
     */
     enum class SelectedTab(val tab: Int) {
@@ -517,6 +573,28 @@ interface Telemetry {
         QUERY_ALBUM(
             MediaProviderStatsLog
                 .PHOTOPICKER_API_INFO_REPORTED__QUERY_HIGHLIGHT_TYPE__HIGHLIGHT_QUERY_ALBUM
+        ),
+    }
+
+    /*
+    Different aspect ratios for photopicker thumbnails
+    */
+    enum class ThumbnailAspectRatio(val ratio: Int) {
+        UNKNOWN(
+            MediaProviderStatsLog
+                .PHOTOPICKER_API_INFO_REPORTED__THUMBNAIL_ASPECT_RATIO__THUMBNAIL_ASPECT_RATIO_UNKNOWN
+        ),
+        UNSET(
+            MediaProviderStatsLog
+                .PHOTOPICKER_API_INFO_REPORTED__THUMBNAIL_ASPECT_RATIO__THUMBNAIL_ASPECT_RATIO_UNSET
+        ),
+        SQUARE_1_1(
+            MediaProviderStatsLog
+                .PHOTOPICKER_API_INFO_REPORTED__THUMBNAIL_ASPECT_RATIO__THUMBNAIL_ASPECT_RATIO_SQUARE_1_1
+        ),
+        PORTRAIT_9_16(
+            MediaProviderStatsLog
+                .PHOTOPICKER_API_INFO_REPORTED__THUMBNAIL_ASPECT_RATIO__THUMBNAIL_ASPECT_RATIO_PORTRAIT_9_16
         ),
     }
 
@@ -672,6 +750,22 @@ interface Telemetry {
         PICKER_TRANSCODING_FAILED(
             MediaProviderStatsLog.PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__PICKER_TRANSCODING_FAILED
         ),
+        PICKER_IMAGE_TRANSCODING_START(
+            MediaProviderStatsLog
+                .PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__PICKER_IMAGE_TRANSCODING_STARTED
+        ),
+        PICKER_IMAGE_TRANSCODING_SUCCESS(
+            MediaProviderStatsLog
+                .PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__PICKER_IMAGE_TRANSCODING_FINISHED
+        ),
+        PICKER_IMAGE_TRANSCODING_FAILED(
+            MediaProviderStatsLog
+                .PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__PICKER_IMAGE_TRANSCODING_FAILED
+        ),
+        PICKER_IMAGE_TRANSCODING_SIZE_LIMIT_EXCEEDED(
+            MediaProviderStatsLog
+                .PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__PICKER_IMAGE_TRANSCODING_SIZE_LIMIT_EXCEEDED
+        ),
         UI_LOADED_HSR_TIMEOUT(
             MediaProviderStatsLog.PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__UI_LOADED_HSR_TIMEOUT
         ),
@@ -691,6 +785,18 @@ interface Telemetry {
         PICKER_SEARCH_SUGGESTION_TIMEOUT(
             MediaProviderStatsLog
                 .PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__PICKER_SEARCH_SUGGESTION_TIMEOUT
+        ),
+        LOCATION_CONSENT_DIALOG_SHOWN(
+            MediaProviderStatsLog
+                .PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__LOCATION_CONSENT_DIALOG_SHOWN
+        ),
+        LOCATION_CONSENT_DIALOG_ALLOWED(
+            MediaProviderStatsLog
+                .PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__LOCATION_CONSENT_DIALOG_ALLOWED
+        ),
+        LOCATION_CONSENT_DIALOG_DECLINED(
+            MediaProviderStatsLog
+                .PHOTOPICKER_UIEVENT_LOGGED__UI_EVENT__LOCATION_CONSENT_DIALOG_DECLINED
         ),
     }
 
@@ -803,6 +909,17 @@ interface Telemetry {
         UNSET_BANNER_TYPE(
             MediaProviderStatsLog
                 .PHOTOPICKER_BANNER_INTERACTION_LOGGED__BANNER_TYPE__UNSET_BANNER_TYPE
+        ),
+        PRIVACY_EXPLAINER(
+            MediaProviderStatsLog
+                .PHOTOPICKER_BANNER_INTERACTION_LOGGED__BANNER_TYPE__PRIVACY_EXPLAINER
+        ),
+        PRIVACY_EXPLAINER_LIMITED_ACCESS(
+            MediaProviderStatsLog
+                .PHOTOPICKER_BANNER_INTERACTION_LOGGED__BANNER_TYPE__PRIVACY_EXPLAINER_LIMITED_ACCESS
+        ),
+        SWITCH_PROFILE(
+            MediaProviderStatsLog.PHOTOPICKER_BANNER_INTERACTION_LOGGED__BANNER_TYPE__SWITCH_PROFILE
         );
 
         companion object {
@@ -822,8 +939,8 @@ interface Telemetry {
                     BannerDefinitions.CLOUD_CHOOSE_PROVIDER.id -> BannerType.CHOOSE_APP
                     BannerDefinitions.CLOUD_MEDIA_AVAILABLE.id -> BannerType.CLOUD_MEDIA_AVAILABLE
                     BannerDefinitions.CLOUD_UPDATED_ACCOUNT.id -> BannerType.ACCOUNT_UPDATED
-                    // TODO(b/357010907): add a BannerType enum for the PRIVACY_EXPLAINER
-                    BannerDefinitions.PRIVACY_EXPLAINER.id -> BannerType.UNSET_BANNER_TYPE
+                    BannerDefinitions.PRIVACY_EXPLAINER.id -> BannerType.PRIVACY_EXPLAINER
+                    BannerDefinitions.SWITCH_PROFILE.id -> BannerType.SWITCH_PROFILE
                     else -> BannerType.UNSET_BANNER_TYPE
                 }
             }
@@ -833,12 +950,10 @@ interface Telemetry {
                     BannerDefinition.CLOUD_CHOOSE_ACCOUNT -> BannerType.CHOOSE_ACCOUNT
                     BannerDefinition.CLOUD_CHOOSE_PROVIDER -> BannerType.CHOOSE_APP
                     BannerDefinition.CLOUD_MEDIA_AVAILABLE -> BannerType.CLOUD_MEDIA_AVAILABLE
-                    // TODO(b/357010907): add BannerType enum for the PRIVACY_EXPLAINER,
-                    // and PRIVACY_EXPLAINER_LIMITED_ACCESS
-                    BannerDefinition.PRIVACY_EXPLAINER -> BannerType.UNSET_BANNER_TYPE
+                    BannerDefinition.PRIVACY_EXPLAINER -> BannerType.PRIVACY_EXPLAINER
                     BannerDefinition.PRIVACY_EXPLAINER_LIMITED_ACCESS ->
-                        BannerType.UNSET_BANNER_TYPE
-                    else -> BannerType.UNSET_BANNER_TYPE
+                        BannerType.PRIVACY_EXPLAINER_LIMITED_ACCESS
+                    BannerDefinition.SWITCH_PROFILE -> BannerType.SWITCH_PROFILE
                 }
             }
         }
@@ -857,13 +972,13 @@ interface Telemetry {
             MediaProviderStatsLog
                 .PHOTOPICKER_BANNER_INTERACTION_LOGGED__USER_BANNER_INTERACTION__CLICK_BANNER_DISMISS_BUTTON
         ),
-        CLICK_BANNER(
-            MediaProviderStatsLog
-                .PHOTOPICKER_BANNER_INTERACTION_LOGGED__USER_BANNER_INTERACTION__CLICK_BANNER
-        ),
         UNSET_BANNER_INTERACTION(
             MediaProviderStatsLog
                 .PHOTOPICKER_BANNER_INTERACTION_LOGGED__BANNER_TYPE__UNSET_BANNER_TYPE
+        ),
+        BANNER_SHOWN(
+            MediaProviderStatsLog
+                .PHOTOPICKER_BANNER_INTERACTION_LOGGED__USER_BANNER_INTERACTION__BANNER_SHOWN
         ),
     }
 
@@ -906,6 +1021,40 @@ interface Telemetry {
         DISABLED(
             MediaProviderStatsLog
                 .PHOTOPICKER_SEARCH_BAR_DISPLAYED__SEARCH_BAR_STATE__SEARCH_STATE_DISABLED
+        ),
+    }
+
+    /*
+     Location sharing state of the location button
+    */
+    enum class LocationSharingState(val state: Int) {
+        LOCATION_SHARING_STATE_UNSPECIFIED(
+            MediaProviderStatsLog
+                .PHOTOPICKER_SESSION_INFO_REPORTED__LOCATION_BUTTON_INITIAL_STATE__LOCATION_SHARING_STATE_UNSPECIFIED
+        ),
+        LOCATION_SHARING_STATE_UNINITIALIZED(
+            MediaProviderStatsLog
+                .PHOTOPICKER_SESSION_INFO_REPORTED__LOCATION_BUTTON_INITIAL_STATE__LOCATION_SHARING_STATE_UNINITIALIZED
+        ),
+        LOCATION_SHARING_STATE_LOADING(
+            MediaProviderStatsLog
+                .PHOTOPICKER_SESSION_INFO_REPORTED__LOCATION_BUTTON_INITIAL_STATE__LOCATION_SHARING_STATE_LOADING
+        ),
+        LOCATION_SHARING_STATE_NO_STATE(
+            MediaProviderStatsLog
+                .PHOTOPICKER_SESSION_INFO_REPORTED__LOCATION_BUTTON_INITIAL_STATE__LOCATION_SHARING_STATE_NO_STATE
+        ),
+        LOCATION_SHARING_STATE_CRASH(
+            MediaProviderStatsLog
+                .PHOTOPICKER_SESSION_INFO_REPORTED__LOCATION_BUTTON_INITIAL_STATE__LOCATION_SHARING_STATE_CRASH
+        ),
+        LOCATION_SHARING_STATE_ON(
+            MediaProviderStatsLog
+                .PHOTOPICKER_SESSION_INFO_REPORTED__LOCATION_BUTTON_INITIAL_STATE__LOCATION_SHARING_STATE_ON
+        ),
+        LOCATION_SHARING_STATE_OFF(
+            MediaProviderStatsLog
+                .PHOTOPICKER_SESSION_INFO_REPORTED__LOCATION_BUTTON_INITIAL_STATE__LOCATION_SHARING_STATE_OFF
         ),
     }
 }

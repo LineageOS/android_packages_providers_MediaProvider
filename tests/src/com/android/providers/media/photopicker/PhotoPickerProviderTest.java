@@ -16,6 +16,8 @@
 
 package com.android.providers.media.photopicker;
 
+import static com.android.providers.media.appsearch.AppSearchDbManager.MAX_BULK_OPERATIONS_SIZE;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assume.assumeFalse;
@@ -61,7 +63,7 @@ public class PhotoPickerProviderTest {
     @Rule
     public final CheckFlagsRule mCheckFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule();
     private static final String TAG = PhotoPickerProviderTest.class.getSimpleName();
-    private static final int LOCAL_SEARCH_TIMEOUT_MILLIS = 3000;
+    private static final int LOCAL_SEARCH_TIMEOUT_MILLIS = 4000;
     private static final int WORKER_DISCONNECT_TIME_MILLIS = (int)
             TestPhotoPickerLocalSearchManager.DISCONNECT_SEARCH_SERVICE_DELAY_SECONDS * 1000;
 
@@ -188,19 +190,18 @@ public class PhotoPickerProviderTest {
 
             MediaItem item = new MediaItem(fileId, /* mediaType */ 1, dateTaken,
                     MediaStore.VOLUME_EXTERNAL_PRIMARY);
-            item.setNamespace(AppSearchDbManager.NAMESPACE);
             item.setMetadataExtracted("This is test item " + i);
             item.setDirty(false);
 
             mediaItems.add(item);
 
-            if (mediaItems.size() >= 1000) {
-                mAppSearchDbManager.insertDocuments(mediaItems);
+            if (mediaItems.size() >= MAX_BULK_OPERATIONS_SIZE) {
+                mAppSearchDbManager.upsertDocuments(mediaItems, /* updateOnly */ false);
                 mediaItems.clear();
             }
         }
         if (!mediaItems.isEmpty()) {
-            mAppSearchDbManager.insertDocuments(mediaItems);
+            mAppSearchDbManager.upsertDocuments(mediaItems, /* updateOnly */ false);
         }
     }
 

@@ -34,21 +34,46 @@ interface Transcoder {
         val mimeType: Int,
     )
 
+    /** Data class to hold details of the transcoding image. */
+    data class ImageInfo(
+        val width: Int,
+        val height: Int,
+        val sizeBytes: Long,
+        val mimeType: Int,
+        val transcodedSizeBytes: Long = -1L,
+    )
+
+    /** Updates the transcoded output size in bytes for the current image. */
+    fun updateTranscodedSizeBytes(sizeBytes: Long)
+
     /**
      * Checks if a transcode is required for the given video.
      *
      * @param context The context.
      * @param mediaCapabilities The application media capabilities.
      * @param video The video to check.
+     * @return True if transcoding is required for the video, false otherwise.
      */
-    fun isTranscodeRequired(
+    fun isVideoTranscodeRequired(
         context: Context,
         mediaCapabilities: ApplicationMediaCapabilities?,
         video: Media.Video,
     ): Boolean
 
+    /**
+     * Checks if a transcode is required for the given image.
+     *
+     * @param image The image to check.
+     * @param isUserRequested Whether the user explicitly opted into transcoding for this image.
+     * @return True if transcoding is required for the image, false otherwise.
+     */
+    fun isImageTranscodeRequired(image: Media.Image, isUserRequested: Boolean = false): Boolean
+
     /** Returns details of the video that needs transcoding */
     fun getTranscodingVideoInfo(): VideoInfo?
+
+    /** Returns details of the image that needs transcoding */
+    fun getTranscodingImageInfo(): ImageInfo?
 
     companion object {
 

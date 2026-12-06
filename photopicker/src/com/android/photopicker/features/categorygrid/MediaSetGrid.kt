@@ -131,21 +131,19 @@ private fun getGridCellPadding(categoryType: CategoryType): Dp {
 @Composable
 fun MediaSetGrid(
     flow: StateFlow<Group.Category?>,
-    viewModel: CategoryGridViewModel = obtainViewModel(),
+    viewModel: MediaSetViewModel = obtainViewModel(),
 ) {
     val categoryState by flow.collectAsStateWithLifecycle(initialValue = null)
     val category = categoryState
     when (category) {
         null -> {}
         else -> {
-            val items = remember(category) { viewModel.getMediaSets(category) }
+            val items = viewModel.getMediaSetsFlow(category)
             val navController = LocalNavController.current
             val scope = rememberCoroutineScope()
             val events = LocalEvents.current
             val configuration = LocalPhotopickerConfiguration.current
 
-            val isEmbedded =
-                LocalPhotopickerConfiguration.current.runtimeEnv == PhotopickerRuntimeEnv.EMBEDDED
             val host = LocalEmbeddedState.current?.host
             // Use the expanded layout any time the Width is Medium or larger.
             val isExpandedScreen: Boolean =
@@ -171,8 +169,8 @@ fun MediaSetGrid(
                         val localConfig = LocalConfiguration.current
                         val emptyStatePadding =
                             remember(localConfig) { (localConfig.screenHeightDp * .20).dp }
-                        val isVideoOnlyMimeType =
-                            LocalPhotopickerConfiguration.current.hasOnlyVideoMimeTypes()
+                        val configuration = LocalPhotopickerConfiguration.current
+                        val isVideoOnlyMimeType = configuration.hasOnlyVideoMimeTypes()
                         val (title, body, icon) =
                             getEmptyStateContentForMediaset(
                                 category.categoryType,
@@ -180,14 +178,18 @@ fun MediaSetGrid(
                             )
                         EmptyState(
                             modifier =
-                                if (SdkLevel.isAtLeastU() && isEmbedded && host != null) {
-                                    // In embedded no need to give extra top padding to make empty
-                                    // state title and body clearly visible in collapse mode (small
-                                    // view)
-                                    Modifier.fillMaxWidth()
-                                } else {
-                                    // Provide 20% of screen height as empty space above
-                                    Modifier.fillMaxWidth().padding(top = emptyStatePadding)
+                                when (configuration.runtimeEnv) {
+                                    PhotopickerRuntimeEnv.DESKTOP -> Modifier.fillMaxSize()
+                                    PhotopickerRuntimeEnv.EMBEDDED -> {
+                                        if (SdkLevel.isAtLeastU() && host != null) {
+                                            Modifier.fillMaxWidth()
+                                        } else {
+                                            Modifier.fillMaxWidth().padding(top = emptyStatePadding)
+                                        }
+                                    }
+                                    PhotopickerRuntimeEnv.ACTIVITY -> {
+                                        Modifier.fillMaxWidth().padding(top = emptyStatePadding)
+                                    }
                                 },
                             icon = icon,
                             title = title,

@@ -48,7 +48,8 @@ class AlbumMediaPagingSource(
     private val events: Events,
     private val nextPageSize:
         Int, // The number of items per page after the first page or after first initial load
-) : PagingSource<MediaPageKey, Media>() {
+    private val userId: Int,
+) : CancellablePagingSource<MediaPageKey, Media>() {
     companion object {
         val TAG: String = "PickerAlbumMediaPagingSource"
     }
@@ -75,6 +76,8 @@ class AlbumMediaPagingSource(
                         contentResolver,
                         availableProviders,
                         configuration,
+                        cancellationSignal = cancellationSignal,
+                        userId = userId,
                     )
                 } catch (e: Exception) {
                     Log.e(TAG, "Could not fetch page from MediaProvider for album $albumId", e)

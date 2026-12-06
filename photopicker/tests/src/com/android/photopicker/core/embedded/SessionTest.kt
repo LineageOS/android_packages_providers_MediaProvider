@@ -15,6 +15,7 @@
  */
 package com.android.photopicker.core.embedded
 
+import android.app.KeyguardManager
 import android.content.ContentProvider
 import android.content.ContentResolver
 import android.content.Context
@@ -29,6 +30,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Process
 import android.os.UserManager
+import android.platform.test.annotations.DisableFlags
 import android.platform.test.annotations.EnableFlags
 import android.platform.test.annotations.RequiresFlagsEnabled
 import android.platform.test.flag.junit.CheckFlagsRule
@@ -38,6 +40,7 @@ import android.test.mock.MockContentResolver
 import android.view.SurfaceView
 import android.view.WindowManager
 import android.widget.photopicker.EmbeddedPhotoPickerFeatureInfo
+import android.widget.photopicker.EmbeddedPhotoPickerUiCustomizationParams
 import android.widget.photopicker.IEmbeddedPhotoPickerClient
 import android.widget.photopicker.ParcelableException
 import android.widget.photopicker.PhotoPickerSelectionParams
@@ -61,6 +64,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import com.android.photopicker.R
 import com.android.photopicker.core.ActivityModule
 import com.android.photopicker.core.ApplicationModule
@@ -74,6 +79,7 @@ import com.android.photopicker.core.ViewModelModule
 import com.android.photopicker.core.configuration.ConfigurationManager
 import com.android.photopicker.core.configuration.PhotopickerRuntimeEnv
 import com.android.photopicker.core.glide.GlideTestRule
+import com.android.photopicker.core.navigation.PhotopickerDestinations
 import com.android.photopicker.core.selection.Selection
 import com.android.photopicker.data.DataService
 import com.android.photopicker.data.TestDataServiceImpl
@@ -83,6 +89,9 @@ import com.android.photopicker.data.model.MediaSource
 import com.android.photopicker.data.model.Provider
 import com.android.photopicker.extensions.requireSystemService
 import com.android.photopicker.features.highlightmediaresults.model.HighlightQuery
+import com.android.photopicker.features.locationmetadata.LocationSharingManager
+import com.android.photopicker.features.locationmetadata.LocationSharingState
+import com.android.photopicker.features.locationmetadata.TestLocationSharingManagerImpl
 import com.android.photopicker.inject.PhotopickerTestModule
 import com.android.photopicker.inject.TestOptions
 import com.android.photopicker.tests.HiltTestActivity
@@ -114,6 +123,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertThrows
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -188,12 +198,15 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
     @Inject override lateinit var configurationManager: Lazy<ConfigurationManager>
     @Inject lateinit var dataService: Lazy<DataService>
     @Inject lateinit var embeddedLifecycle: EmbeddedLifecycle
+    @Inject lateinit var locationSharingManager: LocationSharingManager
 
     @Captor lateinit var uriCaptor: ArgumentCaptor<Uri>
 
     @Captor lateinit var uriCaptor2: ArgumentCaptor<Uri>
 
     @Captor lateinit var uriCaptor3: ArgumentCaptor<Uri>
+
+    @Captor lateinit var uriListCaptor: ArgumentCaptor<List<Uri>>
 
     @Captor lateinit var exceptionCaptor: ArgumentCaptor<ParcelableException>
 
@@ -217,37 +230,105 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
     // closed at the end of each test to prevent any existing UI activity from leaking into the next
     // test. Hold a reference to it in the test class and try to call close in the @After block.
     private var session: Session? = null
+    private var isSessionClosedCallbackCalled = false
 
     /**
      * This is the method test cases should use to acquire a Session. This ensures the [Session]
      * under test will get cleaned up after the test case is completed. If a Session is not created
      * through this hook, it needs to be closed manually.
      */
-    private fun getSessionUnderTest(component: EmbeddedServiceComponent): Session {
+    private fun getSessionUnderTest(
+        component: EmbeddedServiceComponent,
+        customFeatureInfo: EmbeddedPhotoPickerFeatureInfo = featureInfo,
+    ): Session {
         val (displayId, width, height) = assumeDisplaysAndGetDisplayDataForTestDevice()
         // Try to close the previous session before it gets dereferenced if one exists.
         session?.close()
         val newSession =
             Session(
                 context = getTestableContext(),
-                clientPackageName = getTestableContext().getPackageName(),
+                clientPackageName = getTestableContext().packageName,
                 clientUid = Process.myUid(),
                 component = component,
                 width = width,
                 height = height,
                 displayId = displayId,
                 hostToken = Binder(),
-                featureInfo = featureInfo,
+                featureInfo = customFeatureInfo,
                 clientCallback = mockClient,
                 grantUriPermission = { _, uri -> mockTextContextWrapper.grantUriPermission(uri) },
                 revokeUriPermission = { _, uri -> mockTextContextWrapper.revokeUriPermission(uri) },
+                onSessionClosed = { isSessionClosedCallbackCalled = true },
             )
         session = newSession
         return newSession
     }
 
+    /**
+     * Helper to create a [Media.Image] item with a specific 5-segment URI string and ID. This
+     * allows isolating the URI modification logic without relying on the StubProvider's
+     * single-segment URIs, which are natively ignored by the modification utility.
+     */
+    private fun createTestMediaWithUri(id: String, uriString: String): Media {
+        return Media.Image(
+            mediaId = id,
+            pickerId = id.toLongOrNull() ?: 1L,
+            authority = "com.android.providers.media.photopicker",
+            userId = 1,
+            mediaSource = MediaSource.LOCAL,
+            mediaUri = Uri.parse(uriString),
+            glideLoadableUri = Uri.parse(uriString),
+            dateTakenMillisLong = 123456789L,
+            sizeInBytes = 1000L,
+            mimeType = "image/png",
+            standardMimeTypeExtension = 1,
+            width = 512,
+            height = 512,
+        )
+    }
+
+    /**
+     * Helper to populate the [DataService] with valid, fully-formatted Picker Media items. This
+     * ensures the UI renders the items and allows physical clicks to map correctly to the
+     * underlying media items in the selection flow.
+     */
+    private fun setupTestWithValidPickerMediaUris(mediaIds: List<String>): List<Media> {
+        val stubProvider =
+            Provider(
+                authority = "com.android.providers.media.photopicker",
+                mediaSource = MediaSource.LOCAL,
+                uid = 1,
+                displayName = "Stub Provider",
+            )
+        val testDataService = dataService.get() as? TestDataServiceImpl
+        checkNotNull(testDataService) { "Expected a TestDataServiceImpl" }
+
+        testDataService.setAvailableProviders(listOf(stubProvider))
+        testDataService.collectionInfo.put(
+            stubProvider,
+            CollectionInfo(
+                authority = stubProvider.authority,
+                collectionId = null,
+                accountName = null,
+            ),
+        )
+
+        val mediaList =
+            mediaIds.map { id ->
+                val uriString =
+                    "content://media/picker/0/com.android.providers.media.photopicker/media/$id"
+                createTestMediaWithUri(id, uriString)
+            }
+        testDataService.mediaList = mediaList
+        return mediaList
+    }
+
     @Before
     fun setup() {
+        val uiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        uiDevice.wakeUp()
+        uiDevice.executeShellCommand("wm dismiss-keyguard")
+
         MockitoAnnotations.openMocks(this)
         hiltRule.inject()
 
@@ -266,10 +347,15 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
         }
         setupTestForUserMonitor(mockContext, mockUserManager, contentResolver, mockPackageManager)
         mockSystemService(mockContext, ConnectivityManager::class.java) { mockConnectivityManager }
+        isSessionClosedCallbackCalled = false
     }
 
     @After()
     fun teardown() {
+        val uiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        uiDevice.wakeUp()
+        uiDevice.executeShellCommand("wm dismiss-keyguard")
+
         // It is important to tearDown glide after every test to ensure it picks up the updated
         // mocks from Hilt and mocks aren't leaked between tests.
         session?.close()
@@ -398,6 +484,64 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
         }
 
     @Test
+    fun testSessionInit_withInvalidDisplayId_callsOnSessionError() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val entryPoint = EntryPoints.get(component, Session.EmbeddedEntryPoint::class.java)
+            val sessionLifecycle: EmbeddedLifecycle = entryPoint.lifecycle()
+
+            val invalidDisplayId = 99999
+
+            assertThrows(IllegalArgumentException::class.java) {
+                Session(
+                    context = getTestableContext(),
+                    clientPackageName = getTestableContext().getPackageName(),
+                    clientUid = Process.myUid(),
+                    component = component,
+                    width = 100,
+                    height = 100,
+                    displayId = invalidDisplayId,
+                    hostToken = Binder(),
+                    featureInfo = featureInfo,
+                    clientCallback = mockClient,
+                    grantUriPermission = { _, _ -> EmbeddedService.GrantResult.SUCCESS },
+                    revokeUriPermission = { _, _ -> EmbeddedService.GrantResult.SUCCESS },
+                    onSessionClosed = {},
+                )
+            }
+            advanceTimeBy(100)
+
+            // Verify that the client was notified of an error.
+            verify(mockClient).onSessionError(exceptionCaptor.capture())
+
+            val capturedException = exceptionCaptor.value
+            assertThat(capturedException.cause).isInstanceOf(IllegalArgumentException::class.java)
+            assertThat(capturedException.cause?.message)
+                .isEqualTo(
+                    "The displayId provided to openSession did not result in a valid display."
+                )
+
+            assertWithMessage("Expected state to be DESTROYED")
+                .that(sessionLifecycle.lifecycle.currentState)
+                .isEqualTo(Lifecycle.State.DESTROYED)
+        }
+
+    @Test
+    fun testSessionClose_callsOnSessionClosedCallback() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val session = getSessionUnderTest(component)
+            advanceTimeBy(100)
+
+            assertThat(isSessionClosedCallbackCalled).isFalse()
+
+            session.close()
+            advanceTimeBy(100)
+
+            assertThat(isSessionClosedCallbackCalled).isTrue()
+        }
+
+    @Test
     fun testSessionNotifyVisibilityChangedUpdatesLifecycleState() =
         testScope.runTest {
             val component = embeddedServiceComponentBuilder.build()
@@ -454,6 +598,7 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
         Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
+        Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS,
     )
     fun testSessionSetsEmbeddedPhotopickerFeatureInfoInConfiguration() =
         testScope.runTest {
@@ -493,6 +638,100 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
             assertWithMessage("Expected configuration to contain the ui customization options")
                 .that(configuration.uiCustomizationParams)
                 .isNull()
+            assertWithMessage(
+                    "Expected configuration to contain the default scrolling enabled value"
+                )
+                .that(configuration.embeddedCollapsedModeScrollingEnabled)
+                .isEqualTo(false)
+            assertWithMessage(
+                    "Expected configuration to contain the embedded ui customization options"
+                )
+                .that(configuration.embeddedUiCustomizationParams)
+                .isNull()
+            assertWithMessage("Expected configuration to contain default start destination")
+                .that(configuration.startDestination)
+                .isEqualTo(PhotopickerDestinations.PHOTO_GRID)
+        }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testSessionSetsCollapsedModeScrollingnConfiguration() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val entryPoint = EntryPoints.get(component, Session.EmbeddedEntryPoint::class.java)
+
+            // Create a session with the component and let it initialize.
+            getSessionUnderTest(component)
+            advanceTimeBy(100)
+
+            val featureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setCollapsedModeScrollingEnabled(true)
+                    .build()
+            entryPoint.configurationManager().get().setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            val configuration = entryPoint.configurationManager().get().configuration.value
+            assertWithMessage("Expected configuration to contain the selection params value")
+                .that(configuration.embeddedCollapsedModeScrollingEnabled)
+                .isEqualTo(true)
+        }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API)
+    fun testSessionSetsUiCustomizationParamsInConfiguration() {
+        val uiCustomizationParams =
+            PhotoPickerUiCustomizationParams.Builder()
+                .setAspectRatio(PhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16)
+                .build()
+        val featureInfo =
+            EmbeddedPhotoPickerFeatureInfo.Builder()
+                .setUiCustomizationParams(uiCustomizationParams)
+                .build()
+
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val entryPoint = EntryPoints.get(component, Session.EmbeddedEntryPoint::class.java)
+
+            // Create a session with the component and let it initialize.
+            getSessionUnderTest(component)
+            advanceTimeBy(100)
+
+            // Manually update the feature info since we have a custom one
+            entryPoint.configurationManager().get().setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            val configuration = entryPoint.configurationManager().get().configuration.value
+            assertWithMessage("Expected configuration to contain the ui customization options")
+                .that(configuration.uiCustomizationParams!!.aspectRatio)
+                .isEqualTo(PhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16)
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testSessionSetsStartDestinationInConfiguration() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val entryPoint = EntryPoints.get(component, Session.EmbeddedEntryPoint::class.java)
+
+            // Create a session with the component and let it initialize.
+            getSessionUnderTest(component)
+            advanceTimeBy(100)
+
+            val featureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setLaunchTab(EmbeddedPhotoPickerFeatureInfo.TAB_ALBUMS)
+                    .build()
+            entryPoint.configurationManager().get().setEmbeddedPhotopickerFeatureInfo(featureInfo)
+            advanceTimeBy(100)
+
+            val configuration = entryPoint.configurationManager().get().configuration.value
+            assertWithMessage(
+                    "Expected configuration to contain the selected destination params value"
+                )
+                .that(configuration.startDestination)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID)
         }
 
     @Test
@@ -551,15 +790,17 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API)
-    fun testSessionSetsUiCustomizationParamsInConfiguration() {
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS)
+    fun testSessionSetsEmbeddedUiCustomizationParamsInConfiguration() {
         val uiCustomizationOptions =
-            PhotoPickerUiCustomizationParams.Builder()
-                .setAspectRatio(PhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16)
+            EmbeddedPhotoPickerUiCustomizationParams.Builder()
+                .setAspectRatio(EmbeddedPhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16)
+                .setSelectionBarVisibleInExpandedMode(false)
                 .build()
+
         val featureInfo =
             EmbeddedPhotoPickerFeatureInfo.Builder()
-                .setUiCustomizationParams(uiCustomizationOptions)
+                .setEmbeddedUiCustomizationParams(uiCustomizationOptions)
                 .build()
 
         testScope.runTest {
@@ -575,9 +816,17 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
             advanceTimeBy(100)
 
             val configuration = entryPoint.configurationManager().get().configuration.value
-            assertWithMessage("Expected configuration to contain the ui customization options")
-                .that(configuration.uiCustomizationParams!!.aspectRatio)
-                .isEqualTo(PhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16)
+            assertWithMessage(
+                    "Expected configuration to contain the embedded ui customization options"
+                )
+                .that(configuration.embeddedUiCustomizationParams!!.aspectRatio)
+                .isEqualTo(EmbeddedPhotoPickerUiCustomizationParams.ASPECT_RATIO_PORTRAIT_9_16)
+            assertWithMessage("Expected configuration to contain selection bar visible as false")
+                .that(
+                    configuration.embeddedUiCustomizationParams!!
+                        .isSelectionBarVisibleInExpandedMode()
+                )
+                .isEqualTo(false)
         }
     }
 
@@ -877,16 +1126,31 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
             // This is the label for the "Photos" tab in the picker.
             val photosTabLabel = resources.getString(R.string.photopicker_photos_nav_button_label)
 
-            val node = composeTestRule.onNodeWithText(photosTabLabel, useUnmergedTree = true)
-            node.assertIsDisplayed()
-            val initialColor = node.extractTextColor()
-
-            // Create new configuration which will update theme to dark
-            val newConfig = Configuration(getTestableContext().resources.configuration)
-            newConfig.uiMode = Configuration.UI_MODE_NIGHT_YES
-            session.notifyConfigurationChanged(newConfig)
+            // 1. Force the initial configuration to Light Mode to establish a known baseline.
+            // Using bitwise operations safely preserves the device type bits.
+            val baseConfig = Configuration(getTestableContext().resources.configuration)
+            baseConfig.uiMode =
+                (baseConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    Configuration.UI_MODE_NIGHT_NO
+            session.notifyConfigurationChanged(baseConfig)
             advanceTimeBy(100)
 
+            val node = composeTestRule.onNodeWithText(photosTabLabel, useUnmergedTree = true)
+            node.assertIsDisplayed()
+
+            // Extract the color now that we are guaranteed to be in Light Mode
+            val initialColor = node.extractTextColor()
+
+            // 2. Create a new configuration and switch the theme to Dark Mode.
+            // Again, using bitwise operations to safely update the bitmask.
+            val darkConfig = Configuration(getTestableContext().resources.configuration)
+            darkConfig.uiMode =
+                (darkConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    Configuration.UI_MODE_NIGHT_YES
+            session.notifyConfigurationChanged(darkConfig)
+            advanceTimeBy(100)
+
+            // Extract the color now that we are guaranteed to be in Dark Mode
             val finalColor = node.extractTextColor()
 
             assertWithMessage("Expected text colors to change on theme change")
@@ -1052,6 +1316,632 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
                 .isEqualTo("Attempted to use a session that has already been closed.")
         }
 
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA)
+    fun testSessionClose_persistsLocationChoice() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val session = getSessionUnderTest(component)
+
+            // Set up the state as if the user made a choice
+            session._locationMetadataViewModel.updateLocationSharingState(
+                LocationSharingState.Loaded(true)
+            )
+
+            // Trigger session.close()
+            session.close()
+            advanceTimeBy(100)
+
+            // Verify persistence
+            val testManager = locationSharingManager as TestLocationSharingManagerImpl
+            assertWithMessage("Expected location sharing choice to be persisted on session close")
+                .that(testManager.invokeCount)
+                .isEqualTo(1)
+        }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA)
+    fun testSessionClose_buttonNotVisible_stateIsUninitialized_doesNotPersist() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val session = getSessionUnderTest(component)
+
+            // Set up the state: Button is NOT visible (Uninitialized)
+            session._locationMetadataViewModel.updateLocationSharingState(
+                LocationSharingState.Uninitialized
+            )
+
+            // Trigger session.close()
+            session.close()
+            advanceTimeBy(100)
+
+            // Verify no persistence occurred because the state was not Loaded
+            val testManager = locationSharingManager as TestLocationSharingManagerImpl
+            assertWithMessage(
+                    "Expected no persistence on session close when button is not visible (Uninitialized)"
+                )
+                .that(testManager.invokeCount)
+                .isEqualTo(0)
+        }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA)
+    fun testSessionClose_buttonNotVisible_stateIsLoading_doesNotPersist() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val session = getSessionUnderTest(component)
+
+            // Set up the state: Button is NOT visible (Loading)
+            session._locationMetadataViewModel.updateLocationSharingState(
+                LocationSharingState.Loading
+            )
+
+            // Trigger session.close()
+            session.close()
+            advanceTimeBy(100)
+
+            // Verify no persistence occurred because the state was not Loaded
+            val testManager = locationSharingManager as TestLocationSharingManagerImpl
+            assertWithMessage(
+                    "Expected no persistence on session close when button is not visible (Loading)"
+                )
+                .that(testManager.invokeCount)
+                .isEqualTo(0)
+        }
+
+    /**
+     * Verifies that when the Location Metadata feature is completely disabled, the selection flow
+     * grants and revokes the unmodified original URIs.
+     */
+    @Test
+    @DisableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA,
+        Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API,
+    )
+    fun testSelectionUpdateGrantsAndRevokes_locationMetadataDisabled_usesOriginalUri() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val customFeatureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder().setMaxSelectionLimit(10).build()
+            val session = getSessionUnderTest(component, customFeatureInfo)
+
+            val mediaList = setupTestWithValidPickerMediaUris(listOf("901"))
+            val expectedUri = mediaList[0].mediaUri // Should remain unmodified
+
+            composeTestRule.setContent {
+                AndroidView(
+                    factory = {
+                        SurfaceView(getTestableContext()).apply {
+                            setChildSurfacePackage(session.surfacePackage)
+                        }
+                    }
+                )
+            }
+            composeTestRule.waitForIdle()
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            val allImageNodes =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            // Select via UI Click
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            verify(mockTextContextWrapper).grantUriPermission(expectedUri)
+            verify(mockClient).onUriPermissionGranted(listOf(expectedUri))
+
+            // Deselect via UI Click
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            verify(mockTextContextWrapper).revokeUriPermission(expectedUri)
+            verify(mockClient).onUriPermissionRevoked(listOf(expectedUri))
+        }
+
+    /**
+     * Verifies that when location metadata is requested and the user shares location, the selection
+     * flow appends the `.location-true` attribute to the granted/revoked URIs.
+     */
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA,
+        Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API,
+    )
+    fun testSelectionUpdateGrantsAndRevokes_locationMetadataRequestedAndShared_usesModifiedUri() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val customFeatureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setRequestLocationMetadata(true)
+                    .setMaxSelectionLimit(10)
+                    .build()
+            val session = getSessionUnderTest(component, customFeatureInfo)
+
+            val mediaList = setupTestWithValidPickerMediaUris(listOf("902"))
+
+            composeTestRule.setContent {
+                AndroidView(
+                    factory = {
+                        SurfaceView(getTestableContext()).apply {
+                            setChildSurfacePackage(session.surfacePackage)
+                        }
+                    }
+                )
+            }
+            composeTestRule.waitForIdle()
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            // Simulate user sharing location
+            session._locationMetadataViewModel.updateLocationSharingState(
+                LocationSharingState.Loaded(true)
+            )
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            val expectedModifiedUri =
+                Uri.parse(
+                    mediaList[0]
+                        .mediaUri
+                        .toString()
+                        .replaceFirst("/picker/", "/picker.location-true/")
+                )
+            val allImageNodes =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            // Select via UI Click
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            verify(mockTextContextWrapper).grantUriPermission(expectedModifiedUri)
+            verify(mockClient).onUriPermissionGranted(listOf(expectedModifiedUri))
+
+            // Deselect via UI Click
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            verify(mockTextContextWrapper).revokeUriPermission(expectedModifiedUri)
+            verify(mockClient).onUriPermissionRevoked(listOf(expectedModifiedUri))
+        }
+
+    /**
+     * Verifies that when location metadata is requested but the user denies it, the selection flow
+     * leaves the `picker/` URI unmodified.
+     */
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA,
+        Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API,
+    )
+    fun testSelectionUpdateGrantsAndRevokes_locationMetadataRequestedAndDenied_usesOriginalUri() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val customFeatureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setRequestLocationMetadata(true)
+                    .setMaxSelectionLimit(10)
+                    .build()
+            val session = getSessionUnderTest(component, customFeatureInfo)
+
+            val mediaList = setupTestWithValidPickerMediaUris(listOf("903"))
+            val expectedUri = mediaList[0].mediaUri // Denied means unmodified for picker/ segment
+
+            composeTestRule.setContent {
+                AndroidView(
+                    factory = {
+                        SurfaceView(getTestableContext()).apply {
+                            setChildSurfacePackage(session.surfacePackage)
+                        }
+                    }
+                )
+            }
+            composeTestRule.waitForIdle()
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            // Simulate user denying location
+            session._locationMetadataViewModel.updateLocationSharingState(
+                LocationSharingState.Loaded(false)
+            )
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            val allImageNodes =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            // Select via UI Click
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            verify(mockTextContextWrapper).grantUriPermission(expectedUri)
+            verify(mockClient).onUriPermissionGranted(listOf(expectedUri))
+
+            // Deselect via UI Click
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            verify(mockTextContextWrapper).revokeUriPermission(expectedUri)
+            verify(mockClient).onUriPermissionRevoked(listOf(expectedUri))
+        }
+
+    /**
+     * Verifies that if location metadata is not requested by the caller, the selection flow leaves
+     * the `picker/` URI unmodified.
+     */
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA,
+        Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API,
+    )
+    fun testSelectionUpdateGrantsAndRevokes_locationMetadataNotRequested_usesOriginalUri() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val customFeatureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setRequestLocationMetadata(false)
+                    .setMaxSelectionLimit(10)
+                    .build()
+            val session = getSessionUnderTest(component, customFeatureInfo)
+
+            val mediaList = setupTestWithValidPickerMediaUris(listOf("904"))
+            val expectedUri = mediaList[0].mediaUri // Not requested means unmodified
+
+            composeTestRule.setContent {
+                AndroidView(
+                    factory = {
+                        SurfaceView(getTestableContext()).apply {
+                            setChildSurfacePackage(session.surfacePackage)
+                        }
+                    }
+                )
+            }
+            composeTestRule.waitForIdle()
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            val allImageNodes =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            // Select via UI Click
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            verify(mockTextContextWrapper).grantUriPermission(expectedUri)
+            verify(mockClient).onUriPermissionGranted(listOf(expectedUri))
+
+            // Deselect via UI Click
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            verify(mockTextContextWrapper).revokeUriPermission(expectedUri)
+            verify(mockClient).onUriPermissionRevoked(listOf(expectedUri))
+        }
+
+    /**
+     * Iterates through unresolved, non-blocking states ([LocationSharingState.Uninitialized] and
+     * [LocationSharingState.Loading]). Proves that if a user selects media while the database is
+     * still being queried (before the UI is blocked by the consent dialog), the system safely
+     * defaults to redacting location sharing, keeping the URI unmodified.
+     */
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA,
+        Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API,
+    )
+    fun testSelectionUpdateGrantsAndRevokes_unresolvedNonBlockingStates_usesOriginalUri() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val customFeatureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setRequestLocationMetadata(true)
+                    .setMaxSelectionLimit(10)
+                    .build()
+            val session = getSessionUnderTest(component, customFeatureInfo)
+
+            val unresolvedNonBlockingStates =
+                listOf(LocationSharingState.Uninitialized, LocationSharingState.Loading)
+
+            val mediaIds = unresolvedNonBlockingStates.indices.map { (910 + it).toString() }
+            val mediaList = setupTestWithValidPickerMediaUris(mediaIds)
+
+            composeTestRule.setContent {
+                AndroidView(
+                    factory = {
+                        SurfaceView(getTestableContext()).apply {
+                            setChildSurfacePackage(session.surfacePackage)
+                        }
+                    }
+                )
+            }
+            composeTestRule.waitForIdle()
+
+            val allImageNodes =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            for ((index, state) in unresolvedNonBlockingStates.withIndex()) {
+                clearInvocations(mockTextContextWrapper, mockClient)
+
+                session._locationMetadataViewModel.updateLocationSharingState(state)
+                advanceTimeBy(100)
+                composeTestRule.waitForIdle()
+
+                val testMedia = mediaList[index]
+                val expectedUri = testMedia.mediaUri // Should remain unmodified
+
+                performClickForIndices(allImageNodes, setOf(index))
+                advanceTimeBy(100)
+                composeTestRule.waitForIdle()
+
+                verify(mockTextContextWrapper).grantUriPermission(expectedUri)
+                verify(mockClient).onUriPermissionGranted(listOf(expectedUri))
+
+                performClickForIndices(allImageNodes, setOf(index))
+                advanceTimeBy(100)
+                composeTestRule.waitForIdle()
+
+                verify(mockTextContextWrapper).revokeUriPermission(expectedUri)
+                verify(mockClient).onUriPermissionRevoked(listOf(expectedUri))
+            }
+        }
+
+    /**
+     * Verifies a complete end-to-end user flow where the user INCLUDES location initially, then
+     * toggles the location button to disabled between selections. Proves that [grantedUrisMap]
+     * safely tracks and revokes the exact modified URI variant issued for each individual media
+     * item regardless of current state.
+     */
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA,
+        Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API,
+    )
+    fun testSelectionUpdateGrantsAndRevokes_fullUserFlow_includesLocationThenToggles() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val customFeatureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setRequestLocationMetadata(true)
+                    .setMaxSelectionLimit(10)
+                    .build()
+            val session = getSessionUnderTest(component, customFeatureInfo)
+
+            // Setup two unique media items for the two stages of our flow
+            val mediaList = setupTestWithValidPickerMediaUris(listOf("920", "921"))
+            val expectedModifiedUriForItem1 =
+                Uri.parse(
+                    mediaList[0]
+                        .mediaUri
+                        .toString()
+                        .replaceFirst("/picker/", "/picker.location-true/")
+                )
+            val expectedUriForItem2 = mediaList[1].mediaUri // Denied later, so remains unmodified
+
+            composeTestRule.setContent {
+                AndroidView(
+                    factory = {
+                        SurfaceView(getTestableContext()).apply {
+                            setChildSurfacePackage(session.surfacePackage)
+                        }
+                    }
+                )
+            }
+            composeTestRule.waitForIdle()
+
+            val allImageNodes =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            // 1. Session opens -> User Consent Dialog is visible (State is NoState).
+            // Click "Include location" natively through the Compose UI
+            val resources = getTestableContext().resources
+            val includeString = resources.getString(R.string.photopicker_location_include)
+            composeTestRule.onNodeWithText(includeString).assertIsDisplayed().performClick()
+
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            // 2. User clicks Media 1
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            // 3. Verify Grant for Media 1 (.location-true)
+            verify(mockTextContextWrapper).grantUriPermission(expectedModifiedUriForItem1)
+            verify(mockClient).onUriPermissionGranted(listOf(expectedModifiedUriForItem1))
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            // 4. User toggles Location Button (Native UI click)
+            val toggleDesc = resources.getString(R.string.photopicker_location_included)
+            composeTestRule
+                .onNodeWithContentDescription(toggleDesc)
+                .assertIsDisplayed()
+                .performClick()
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            // 5. User clicks Media 2
+            performClickForIndices(allImageNodes, setOf(1))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            // 6. Verify Grant for Media 2 (Original URI)
+            verify(mockTextContextWrapper).grantUriPermission(expectedUriForItem2)
+            verify(mockClient).onUriPermissionGranted(listOf(expectedUriForItem2))
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            // 7. User revokes (deselects) BOTH media items by clicking them again
+            performClickForIndices(allImageNodes, setOf(0, 1))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            // 8. Verify Revoke correctly processes both exact URI variants simultaneously
+            verify(mockTextContextWrapper, times(2)).revokeUriPermission(capture(uriCaptor))
+            assertThat(uriCaptor.allValues)
+                .containsExactly(expectedModifiedUriForItem1, expectedUriForItem2)
+
+            verify(mockClient).onUriPermissionRevoked(capture(uriListCaptor))
+            assertThat(uriListCaptor.value)
+                .containsExactly(expectedModifiedUriForItem1, expectedUriForItem2)
+        }
+
+    /**
+     * Verifies a complete end-to-end user flow where the user DENIES location initially, then
+     * toggles the location button to enabled between selections. Proves that [grantedUrisMap]
+     * safely tracks and revokes the exact modified URI variant issued for each individual media
+     * item regardless of current state.
+     */
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_LOCATION_METADATA,
+        Flags.FLAG_ENABLE_PICKER_LOCATION_METADATA_API,
+    )
+    fun testSelectionUpdateGrantsAndRevokes_fullUserFlow_doesNotIncludeLocationThenToggles() =
+        testScope.runTest {
+            val component = embeddedServiceComponentBuilder.build()
+            val customFeatureInfo =
+                EmbeddedPhotoPickerFeatureInfo.Builder()
+                    .setRequestLocationMetadata(true)
+                    .setMaxSelectionLimit(10)
+                    .build()
+            val session = getSessionUnderTest(component, customFeatureInfo)
+
+            // Setup two unique media items for the two stages of our flow
+            val mediaList = setupTestWithValidPickerMediaUris(listOf("930", "931"))
+            val expectedUri1 = mediaList[0].mediaUri // Denied initially, so remains unmodified
+            val expectedModifiedUri2 =
+                Uri.parse(
+                    mediaList[1]
+                        .mediaUri
+                        .toString()
+                        .replaceFirst("/picker/", "/picker.location-true/")
+                )
+
+            composeTestRule.setContent {
+                AndroidView(
+                    factory = {
+                        SurfaceView(getTestableContext()).apply {
+                            setChildSurfacePackage(session.surfacePackage)
+                        }
+                    }
+                )
+            }
+            composeTestRule.waitForIdle()
+
+            val allImageNodes =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            // 1. Session opens -> User Consent Dialog is visible (State is NoState).
+            // Click "Don't include" natively through the Compose UI
+            val resources = getTestableContext().resources
+            val dontIncludeString = resources.getString(R.string.photopicker_location_dont_include)
+            composeTestRule.onNodeWithText(dontIncludeString).assertIsDisplayed().performClick()
+
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            // 2. User clicks Media 1
+            performClickForIndices(allImageNodes, setOf(0))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            // 3. Verify Grant for Media 1 (Original URI)
+            verify(mockTextContextWrapper).grantUriPermission(expectedUri1)
+            verify(mockClient).onUriPermissionGranted(listOf(expectedUri1))
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            // 4. User toggles Location Button (Native UI click)
+            val toggleDesc = resources.getString(R.string.photopicker_location_not_included)
+            composeTestRule
+                .onNodeWithContentDescription(toggleDesc)
+                .assertIsDisplayed()
+                .performClick()
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            // 5. User clicks Media 2
+            performClickForIndices(allImageNodes, setOf(1))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            // 6. Verify Grant for Media 2 (.location-true)
+            verify(mockTextContextWrapper).grantUriPermission(expectedModifiedUri2)
+            verify(mockClient).onUriPermissionGranted(listOf(expectedModifiedUri2))
+            clearInvocations(mockTextContextWrapper, mockClient)
+
+            // 7. User revokes (deselects) BOTH media items by clicking them again
+            performClickForIndices(allImageNodes, setOf(0, 1))
+            advanceTimeBy(100)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            // 8. Verify Revoke correctly processes both exact URI variants simultaneously
+            verify(mockTextContextWrapper, times(2)).revokeUriPermission(capture(uriCaptor))
+            assertThat(uriCaptor.allValues).containsExactly(expectedUri1, expectedModifiedUri2)
+
+            verify(mockClient).onUriPermissionRevoked(capture(uriListCaptor))
+            assertThat(uriListCaptor.value).containsExactly(expectedUri1, expectedModifiedUri2)
+        }
+
     /** Gets the correct nodes of media item for given indices and performs click. */
     private fun performClickForIndices(
         allImageNodes: SemanticsNodeInteractionCollection,
@@ -1140,4 +2030,123 @@ class SessionTest : EmbeddedPhotopickerFeatureBaseTest() {
             textLayoutResults.first().layoutInput.style.color
         }
     }
+
+    @Test
+    fun testSession_whenKeyguardLockedOnInit_throwsAndNotifiesError() =
+        testScope.runTest {
+            val uiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            val testContext = getTestableContext()
+            val (displayId, width, height) = assumeDisplaysAndGetDisplayDataForTestDevice()
+            val component = embeddedServiceComponentBuilder.build()
+
+            val wasLockDisabled =
+                uiDevice.executeShellCommand("locksettings get-disabled").trim().toBoolean()
+            try {
+                uiDevice.executeShellCommand("locksettings set-disabled false")
+                uiDevice.sleep()
+                advanceTimeBy(1000)
+                composeTestRule.waitForIdle()
+                val keyguardManager = testContext.getSystemService(KeyguardManager::class.java)
+                assumeTrue("Device keyguard is not locked", keyguardManager?.isKeyguardLocked == true)
+
+                val thrown =
+                    assertThrows(IllegalStateException::class.java) {
+                        Session(
+                            context = testContext,
+                            clientPackageName = testContext.packageName,
+                            clientUid = Process.myUid(),
+                            component = component,
+                            width = width,
+                            height = height,
+                            displayId = displayId,
+                            hostToken = Binder(),
+                            featureInfo = featureInfo,
+                            clientCallback = mockClient,
+                            grantUriPermission = { _, uri -> mockTextContextWrapper.grantUriPermission(uri) },
+                            revokeUriPermission = { _, uri -> mockTextContextWrapper.revokeUriPermission(uri) },
+                            onSessionClosed = { isSessionClosedCallbackCalled = true },
+                        )
+                    }
+                assertThat(thrown.message)
+                    .isEqualTo("Cannot open EmbeddedPhotoPickerSession when device is locked.")
+
+                verify(mockClient).onSessionError(exceptionCaptor.capture())
+                val capturedException = exceptionCaptor.value
+                val cause = capturedException.cause
+                assertThat(cause).isInstanceOf(IllegalStateException::class.java)
+                assertThat(cause?.message)
+                    .isEqualTo("Cannot open EmbeddedPhotoPickerSession when device is locked.")
+            } finally {
+                if (wasLockDisabled) {
+                    uiDevice.executeShellCommand("locksettings set-disabled true")
+                }
+            }
+        }
+
+    @Test
+    fun testSession_whenKeyguardLockedOnInit_handlesRemoteExceptionAndMarksInactive() =
+        testScope.runTest {
+            val uiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            val testContext = getTestableContext()
+            val (displayId, width, height) = assumeDisplaysAndGetDisplayDataForTestDevice()
+            val component = embeddedServiceComponentBuilder.build()
+
+            val mockClientWithDeadBinder = mock(IEmbeddedPhotoPickerClient::class.java)
+            org.mockito.Mockito.doThrow(android.os.RemoteException("Binder dead"))
+                .`when`(mockClientWithDeadBinder)
+                .onSessionError(any(ParcelableException::class.java))
+
+            val wasLockDisabled =
+                uiDevice.executeShellCommand("locksettings get-disabled").trim().toBoolean()
+            try {
+                uiDevice.executeShellCommand("locksettings set-disabled false")
+                uiDevice.sleep()
+                advanceTimeBy(1000)
+                composeTestRule.waitForIdle()
+                val keyguardManager = testContext.getSystemService(KeyguardManager::class.java)
+                assumeTrue("Device keyguard is not locked", keyguardManager?.isKeyguardLocked == true)
+
+                var observedIsActive: Boolean? = null
+                val thrown =
+                    assertThrows(IllegalStateException::class.java) {
+                        object :
+                            Session(
+                                context = testContext,
+                                clientPackageName = testContext.packageName,
+                                clientUid = Process.myUid(),
+                                component = component,
+                                width = width,
+                                height = height,
+                                displayId = displayId,
+                                hostToken = Binder(),
+                                featureInfo = featureInfo,
+                                clientCallback = mockClientWithDeadBinder,
+                                grantUriPermission = { _, uri ->
+                                    mockTextContextWrapper.grantUriPermission(uri)
+                                },
+                                revokeUriPermission = { _, uri ->
+                                    mockTextContextWrapper.revokeUriPermission(uri)
+                                },
+                                onSessionClosed = { isSessionClosedCallbackCalled = true },
+                            ) {
+                            init {
+                                observedIsActive = isActive.get()
+                            }
+                        }
+                    }
+                assertThat(thrown.message)
+                    .isEqualTo("Cannot open EmbeddedPhotoPickerSession when device is locked.")
+
+                // Verify client callback was attempted and caught
+                verify(mockClientWithDeadBinder)
+                    .onSessionError(any(ParcelableException::class.java))
+
+                // Verify session never reached child init and was safely marked inactive
+                assertThat(observedIsActive).isNull()
+            } finally {
+                if (wasLockDisabled) {
+                    uiDevice.executeShellCommand("locksettings set-disabled true")
+                }
+            }
+        }
 }

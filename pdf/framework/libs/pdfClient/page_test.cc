@@ -43,6 +43,7 @@ using ::pdfClient::Document;
 using ::pdfClient::Font;
 using ::pdfClient::font_names;
 using ::pdfClient::FreeTextAnnotation;
+using ::pdfClient::GotoLink;
 using ::pdfClient::Helvetica;
 using ::pdfClient::ImageObject;
 using ::pdfClient::Matrix;
@@ -63,6 +64,7 @@ static const std::string kPageObject = "page_object.pdf";
 static const std::string kAnnotation = "annotation.pdf";
 static const std::string kOverlappingPageObject = "overlapping_page_object.pdf";
 static const std::string kIncreasingDimPDF = "reorder_pdf.pdf";
+static const std::string kGotoLinkFile = "goto_link.pdf";
 
 std::string GetTestDataDir() {
     return android::base::GetExecutableDirectory();
@@ -971,6 +973,183 @@ TEST(Test, SetRotation_InvalidValue) {
 
     // The rotation should remain unchanged.
     EXPECT_EQ(page->GetRotation(), Rotation::Clockwise_90);
+}
+
+/*
+ * Verifies that the page can be rendered successfully for display.
+ * This test ensures that the Render method does not crash and processes
+ * the bitmap correctly by verifying that the rendered bitmap contains
+ * non-background pixels.
+ */
+TEST(Test, RenderPageForDisplayTest) {
+    Document doc(LoadTestDocument(kSekretNoPassword), false);
+    std::shared_ptr<Page> page = doc.GetPage(0);
+
+    int width = page->Width();
+    int height = page->Height();
+
+    // Create a bitmap to render the page into
+    ScopedFPDFBitmap bitmap(FPDFBitmap_Create(width, height, 0));
+    ASSERT_NE(nullptr, bitmap.get());
+
+    // Fill with white background
+    FPDFBitmap_FillRect(bitmap.get(), 0, 0, width, height, 0xFFFFFFFF);
+
+    FS_MATRIX transform = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+
+    // Render the page for display (render_mode = 1)
+    page->Render(bitmap.get(), transform, 0, 0, width, height, 1, 0, false, 0);
+
+    // Verify that the bitmap was modified by checking if any pixel is not white
+    uint8_t* buffer = static_cast<uint8_t*>(FPDFBitmap_GetBuffer(bitmap.get()));
+    int stride = FPDFBitmap_GetStride(bitmap.get());
+    bool has_non_white_pixel = false;
+    for (int y = 0; y < height; ++y) {
+        uint32_t* row = reinterpret_cast<uint32_t*>(buffer + y * stride);
+        for (int x = 0; x < width; ++x) {
+            if (row[x] != 0xFFFFFFFF) {
+                has_non_white_pixel = true;
+                break;
+            }
+        }
+        if (has_non_white_pixel) break;
+    }
+    EXPECT_TRUE(has_non_white_pixel);
+}
+
+/*
+ * Verifies that the page can be rendered successfully for print.
+ * This test ensures that the Render method handles the print render mode
+ * without errors and modifies the bitmap.
+ */
+TEST(Test, RenderPageForPrintTest) {
+    Document doc(LoadTestDocument(kSekretNoPassword), false);
+    std::shared_ptr<Page> page = doc.GetPage(0);
+
+    int width = page->Width();
+    int height = page->Height();
+
+    // Create a bitmap to render the page into
+    ScopedFPDFBitmap bitmap(FPDFBitmap_Create(width, height, 0));
+    ASSERT_NE(nullptr, bitmap.get());
+
+    // Fill with white background
+    FPDFBitmap_FillRect(bitmap.get(), 0, 0, width, height, 0xFFFFFFFF);
+
+    FS_MATRIX transform = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+
+    // Render the page for print (render_mode = 2)
+    page->Render(bitmap.get(), transform, 0, 0, width, height, 2, 0, false, 0);
+
+    // Verify that the bitmap was modified by checking if any pixel is not white
+    uint8_t* buffer = static_cast<uint8_t*>(FPDFBitmap_GetBuffer(bitmap.get()));
+    int stride = FPDFBitmap_GetStride(bitmap.get());
+    bool has_non_white_pixel = false;
+    for (int y = 0; y < height; ++y) {
+        uint32_t* row = reinterpret_cast<uint32_t*>(buffer + y * stride);
+        for (int x = 0; x < width; ++x) {
+            if (row[x] != 0xFFFFFFFF) {
+                has_non_white_pixel = true;
+                break;
+            }
+        }
+        if (has_non_white_pixel) break;
+    }
+    EXPECT_TRUE(has_non_white_pixel);
+}
+
+/*
+ * Verifies that the page can be rendered successfully with form fields enabled.
+ * This test ensures that the Render method correctly processes the render_form_fields flag
+ * and modifies the bitmap.
+ */
+TEST(Test, RenderPageWithFormFieldsTest) {
+    Document doc(LoadTestDocument(kSekretNoPassword), false);
+    std::shared_ptr<Page> page = doc.GetPage(0);
+
+    int width = page->Width();
+    int height = page->Height();
+
+    // Create a bitmap to render the page into
+    ScopedFPDFBitmap bitmap(FPDFBitmap_Create(width, height, 0));
+    ASSERT_NE(nullptr, bitmap.get());
+
+    // Fill with white background
+    FPDFBitmap_FillRect(bitmap.get(), 0, 0, width, height, 0xFFFFFFFF);
+
+    FS_MATRIX transform = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+
+    // Render the page with form fields (render_form_fields = true)
+    page->Render(bitmap.get(), transform, 0, 0, width, height, 1, 0, true, 0);
+
+    // Verify that the bitmap was modified by checking if any pixel is not white
+    uint8_t* buffer = static_cast<uint8_t*>(FPDFBitmap_GetBuffer(bitmap.get()));
+    int stride = FPDFBitmap_GetStride(bitmap.get());
+    bool has_non_white_pixel = false;
+    for (int y = 0; y < height; ++y) {
+        uint32_t* row = reinterpret_cast<uint32_t*>(buffer + y * stride);
+        for (int x = 0; x < width; ++x) {
+            if (row[x] != 0xFFFFFFFF) {
+                has_non_white_pixel = true;
+                break;
+            }
+        }
+        if (has_non_white_pixel) break;
+    }
+    EXPECT_TRUE(has_non_white_pixel);
+}
+
+/*
+ * Verifies that GetGotoLinks executes correctly on a valid document page,
+ * retrieving destination links with non-negative coordinates and page indices.
+ * This tests the updated coordinate transformation using destination page dimensions.
+ */
+TEST(Test, GetGotoLinksTest) {
+    Document doc(LoadTestDocument(kGotoLinkFile), false);
+    std::shared_ptr<Page> page = doc.GetPage(0);
+    ASSERT_NE(nullptr, page);
+
+    std::vector<GotoLink> links = page->GetGotoLinks();
+
+    // There are 6 GotoLinks in the test PDF, but only 2 are parsed and valid:
+    // 1. Valid coordinates (x=20, y=400 PDF -> x=20, y=100 device)
+    // 2. Invalid page index (999) -> ignored
+    // 3. Out of bounds coordinates (x=-100, y=600 PDF -> x=-100, y=-100 device) -> ignored
+    // 4. Missing x and y (/Fit) -> FPDFDest_GetLocationInPage returns false -> ignored
+    // 5. Missing x and y but has zoom (/XYZ null null 2.5) -> defaults to 0,0 device, zoom=2.5
+    // 6. Non-existent named destination -> ignored
+    ASSERT_EQ(2, links.size());
+
+    // First valid link (Valid coordinates)
+    EXPECT_EQ(1, links[0].dest.page_number);
+    EXPECT_EQ(20, links[0].dest.x);
+    EXPECT_EQ(100, links[0].dest.y);
+    EXPECT_EQ(0, links[0].dest.zoom);
+
+    // Second valid link (Missing x and y, has zoom - /XYZ null null 2.5)
+    EXPECT_EQ(1, links[1].dest.page_number);
+    EXPECT_EQ(0, links[1].dest.x);
+    EXPECT_EQ(0, links[1].dest.y);
+    EXPECT_EQ(2.5, links[1].dest.zoom);
+}
+
+TEST(Test, ApplyPageTransformOverloadTest) {
+    Document doc(LoadTestDocument(kSekretNoPassword), false);
+    std::shared_ptr<Page> page = doc.GetPage(0);
+    ASSERT_NE(nullptr, page);
+
+    int width = page->Width();
+    int height = page->Height();  // 792 for this document
+
+    pdfClient::Point_d input{100.0, 200.0};
+
+    // Applying the new overload
+    pdfClient::Point_i output =
+            page->ApplyPageTransform(static_cast<FPDF_PAGE>(page->Get()), width, height, input);
+
+    // Expecting y to be flipped according to the page height
+    EXPECT_EQ(100, output.x);
+    EXPECT_EQ(height - 200, output.y);  // 792 - 200 = 592
 }
 
 }  // namespace

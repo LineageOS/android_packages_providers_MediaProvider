@@ -791,6 +791,30 @@ public class SQLiteQueryBuilderTest {
     }
 
     @Test
+    public void testStrict_DeleteFileExploit() {
+        final SQLiteQueryBuilder builder = new SQLiteQueryBuilder();
+        final HashMap<String, String> map = new HashMap<>();
+        map.put("_id", "_id");
+        builder.setProjectionMap(map);
+
+        // Simulate the legacy projection allowlist that allowed any alphanumeric column name
+        List<Pattern> projectionAllowList = new ArrayList<>();
+        projectionAllowList.add(Pattern.compile(" *(?i)[_a-z0-9]+( (as )?[_a-z0-9]+)? *"));
+        builder.setProjectionAllowlist(projectionAllowList);
+        builder.setStrictGrammar(true);
+
+        // Before the fix, the broad allowlist would leak into selection validation
+        // and permit the _DELETE_FILE token. With the fix, it should be blocked.
+        try {
+            builder.enforceStrictGrammar("_DELETE_FILE('/sdcard/foo.txt')",
+                    /*groupBy*/ null, /*having*/ null, /*sortOrder*/ null, /*limit*/ null);
+            fail("Expected IllegalArgumentException to be thrown for malicious UDF");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+    }
+
+    @Test
     public void testStrict_156554363() {
         final String selection = "date_added>? AND media_type=0 AND (_data LIKE \"%.mov\" OR _data LIKE \"%.MOV\"";
         assertEnforceStrictGrammarRelaxedByTargetSdk(selection);
@@ -941,6 +965,37 @@ public class SQLiteQueryBuilderTest {
             fail(Arrays.asList(projectionIn, selection, selectionArgs,
                     groupBy, having, sortOrder, limit).toString());
         } catch (Exception expected) {
+        }
+    }
+
+    @Test
+    public void testAppendWhereWithBindArgs() {
+        SQLiteQueryBuilder qb = new SQLiteQueryBuilder();
+        qb.setTables("employee");
+        qb.appendWhere("name=?", "Mike");
+        qb.appendWhereStandalone("salary>?", 1500);
+
+        try (Cursor cursor = qb.query(mDatabase, new String[]{"name", "salary"},
+                null, null, null, null, null, null, null)) {
+            assertThat(cursor.getCount()).isEqualTo(1);
+            assertTrue(cursor.moveToFirst());
+            assertThat(cursor.getString(0)).isEqualTo("Mike");
+            assertThat(cursor.getInt(1)).isEqualTo(3000);
+        }
+    }
+
+    @Test
+    public void testAppendWhereWithBindArgsAndSelectionArgs() {
+        SQLiteQueryBuilder qb = new SQLiteQueryBuilder();
+        qb.setTables("employee");
+        qb.appendWhere("name=?", "Mike");
+
+        try (Cursor cursor = qb.query(mDatabase, new String[]{"name", "salary"},
+                "salary>?", new String[]{"1500"}, null, null, null, null, null)) {
+            assertThat(cursor.getCount()).isEqualTo(1);
+            assertTrue(cursor.moveToFirst());
+            assertThat(cursor.getString(0)).isEqualTo("Mike");
+            assertThat(cursor.getInt(1)).isEqualTo(3000);
         }
     }
 

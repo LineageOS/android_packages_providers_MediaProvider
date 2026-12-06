@@ -31,9 +31,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -54,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,10 +71,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import com.android.modules.utils.build.SdkLevel
+import com.android.photopicker.core.components.SelectionBarAndLocationButtonWrapper
 import com.android.photopicker.core.configuration.LocalPhotopickerConfiguration
 import com.android.photopicker.core.configuration.PhotopickerRuntimeEnv
 import com.android.photopicker.core.embedded.LocalEmbeddedState
@@ -86,6 +92,7 @@ import com.android.photopicker.core.navigation.PhotopickerNavGraph
 import com.android.photopicker.core.selection.LocalSelection
 import com.android.photopicker.data.model.Media
 import com.android.photopicker.extensions.transferTouchesToHostInEmbedded
+import com.android.photopicker.features.locationmetadata.LocationMetadataFeature
 import com.android.photopicker.features.preparemedia.PrepareMediaResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -95,9 +102,8 @@ private val MEASUREMENT_BOTTOM_SHEET_EDGE_PADDING = 12.dp
 private val MEASUREMENT_BANNER_PADDING =
     PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 24.dp)
 
-/* Spacing around the selection bar and the edges of the screen */
-private val SELECTION_BAR_PADDING =
-    PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 48.dp)
+private val SELECTION_BAR_MIN_BOTTOM_PADDING = 48.dp
+private val SELECTION_BAR_CUTOUT_GAP = 12.dp
 private val NAV_BAR_EMBEDDED_ENTER_ANIMATION =
     expandVertically(animationSpec = tween(durationMillis = 500)) +
         fadeIn(animationSpec = tween(durationMillis = 750))
@@ -108,10 +114,11 @@ private const val MEASUREMENT_SCRIM_ALPHA = 0.32f
 private val MEASUREMENT_DESKTOP_DIALOG_VERTICAL_PADDING = 56.dp
 private val MEASUREMENT_DESKTOP_HORIZONTAL_PADDING = 24.dp
 private val MEASUREMENT_DESKTOP_VERT_PADDING = 16.dp
-private val MEASUREMENT_DESKTOP_MAX_WIDTH = 640.dp
+internal val MEASUREMENT_DESKTOP_MAX_WIDTH = 820.dp
+internal val MEASUREMENT_DESKTOP_MAX_HEIGHT = 688.dp
 private val MEASUREMENT_DESKTOP_SHADOW_ELEVATION = 3.dp
 private val MEASUREMENT_DESKTOP_TONAL_ELEVATION = 2.dp
-private val MEASUREMENT_DESKTOP_CORNER_RADIUS = 12.dp
+internal val MEASUREMENT_DESKTOP_CORNER_RADIUS = 12.dp
 private val MEASUREMENT_SNACKBAR_TOP_PADDING = 16.dp
 
 /**
@@ -157,6 +164,8 @@ fun PhotopickerAppWithBottomSheet(
         }
     }
 
+    // TODO(b/514245556): Migrate to rememberBottomSheetState
+    @Suppress("DEPRECATION")
     val state =
         rememberBottomSheetScaffoldState(
             bottomSheetState =
@@ -247,13 +256,23 @@ fun PhotopickerAppWithBottomSheet(
                                 Location.SNACK_BAR,
                                 maxSlots = 1,
                             )
-                            LocalFeatureManager.current.composeLocation(
-                                Location.SELECTION_BAR,
-                                maxSlots = 1,
-                                modifier = Modifier.padding(SELECTION_BAR_PADDING),
-                                params =
-                                    LocationParams.WithClickAction { onMediaSelectionConfirmed() },
-                            )
+
+                            if (isLocationMetadataFeatureEnabled()) {
+                                SelectionBarAndLocationButtonWrapper(
+                                    onMediaSelectionConfirmed = onMediaSelectionConfirmed,
+                                    modifier = getSelectionBarModifier(),
+                                )
+                            } else {
+                                LocalFeatureManager.current.composeLocation(
+                                    Location.SELECTION_BAR,
+                                    maxSlots = 1,
+                                    modifier = getSelectionBarModifier(),
+                                    params =
+                                        LocationParams.WithClickAction {
+                                            onMediaSelectionConfirmed()
+                                        },
+                                )
+                            }
                         }
                     }
                     // If a [MEDIA_PREPARER] is configured in the current session, attach it
@@ -282,8 +301,8 @@ fun PhotopickerAppWithBottomSheet(
 
 /**
  * This is an entrypoint of the Photopicker Compose UI. This is called from the MainActivity and is
- * the top-most [@Composable] in the activity application. This should not be called except inside
- * an Activity's [setContent] block.
+ * the top-most @Composable in the activity application. This should not be called except inside an
+ * Activity's setContent block.
  *
  * This is only called when run on devices with the FEATURE_PC system feature, and renders the
  * regular activity Photopicker but outside of the bottomsheet, placed instead on a surface.
@@ -346,9 +365,10 @@ fun PhotopickerDesktop(
                 )
                 Surface(
                     modifier =
-                        Modifier.align(Alignment.TopCenter)
+                        Modifier.align(Alignment.Center)
                             .padding(vertical = MEASUREMENT_DESKTOP_DIALOG_VERTICAL_PADDING)
                             .widthIn(max = MEASUREMENT_DESKTOP_MAX_WIDTH)
+                            .heightIn(max = MEASUREMENT_DESKTOP_MAX_HEIGHT)
                             .fillMaxWidth(),
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -369,26 +389,30 @@ fun PhotopickerDesktop(
                     ) {
                         PhotopickerMain(
                             disruptiveDataNotification,
+                            modifier = Modifier.weight(1f),
                             onDismissRequest = onDismissRequest,
                         )
-                    }
-                }
-                Column(
-                    modifier =
-                        Modifier.padding(
-                                vertical = MEASUREMENT_DESKTOP_DIALOG_VERTICAL_PADDING,
-                                horizontal = MEASUREMENT_DESKTOP_HORIZONTAL_PADDING,
+
+                        LocalFeatureManager.current.composeLocation(
+                            Location.SNACK_BAR,
+                            maxSlots = 1,
+                        )
+
+                        if (isLocationMetadataFeatureEnabled()) {
+                            SelectionBarAndLocationButtonWrapper(
+                                onMediaSelectionConfirmed = onMediaSelectionConfirmed,
+                                modifier = getSelectionBarModifier(),
                             )
-                            .widthIn(max = MEASUREMENT_DESKTOP_MAX_WIDTH)
-                            .fillMaxWidth()
-                ) {
-                    LocalFeatureManager.current.composeLocation(Location.SNACK_BAR, maxSlots = 1)
-                    LocalFeatureManager.current.composeLocation(
-                        Location.SELECTION_BAR,
-                        maxSlots = 1,
-                        modifier = Modifier.padding(SELECTION_BAR_PADDING),
-                        params = LocationParams.WithClickAction { onMediaSelectionConfirmed() },
-                    )
+                        } else {
+                            LocalFeatureManager.current.composeLocation(
+                                Location.SELECTION_BAR,
+                                maxSlots = 1,
+                                modifier = getSelectionBarModifier(),
+                                params =
+                                    LocationParams.WithClickAction { onMediaSelectionConfirmed() },
+                            )
+                        }
+                    }
                 }
             }
             // If a [MEDIA_PREPARER] is configured in the current session, attach it
@@ -413,13 +437,14 @@ fun PhotopickerDesktop(
 
 /**
  * This is an entry point of the Photopicker Compose UI. This is called from a hosting View and is
- * the top-most [@Composable] in the view based application. This should not be called by any
- * Activity code, and should only be called inside of the ComposeView [setContent] block.
+ * the top-most @Composable in the view based application. This should not be called by any Activity
+ * code, and should only be called inside of the ComposeView setContent block.
  *
  * @param disruptiveDataNotification The data disruption flow that emits when the underlying data
  *   the UI has been created with is invalid
  * @param onMediaSelectionConfirmed A callback to pass to the [Location.SELECTION_BAR] to indicate
  *   the user has indicated the media selection is final.
+ * @param navController The [NavHostController] to be used for navigation within the Photopicker.
  */
 @Composable
 fun PhotopickerApp(
@@ -462,13 +487,23 @@ fun PhotopickerApp(
                             maxSlots = 1,
                         )
                     }
-                    hideWhenState(StateSelector.EmbeddedAndCollapsed) {
-                        LocalFeatureManager.current.composeLocation(
-                            Location.SELECTION_BAR,
-                            maxSlots = 1,
-                            modifier = Modifier.padding(SELECTION_BAR_PADDING),
-                            params = LocationParams.WithClickAction { onMediaSelectionConfirmed() },
+
+                    if (isLocationMetadataFeatureEnabled()) {
+                        SelectionBarAndLocationButtonWrapper(
+                            onMediaSelectionConfirmed = onMediaSelectionConfirmed,
+                            modifier = getSelectionBarModifier(),
+                            hideSelectionBarWhen = StateSelector.EmbeddedAndCollapsed,
                         )
+                    } else {
+                        hideWhenState(StateSelector.EmbeddedAndCollapsed) {
+                            LocalFeatureManager.current.composeLocation(
+                                Location.SELECTION_BAR,
+                                maxSlots = 1,
+                                modifier = getSelectionBarModifier(),
+                                params =
+                                    LocationParams.WithClickAction { onMediaSelectionConfirmed() },
+                            )
+                        }
                     }
                 }
             }
@@ -500,6 +535,7 @@ fun PhotopickerApp(
 @Composable
 fun PhotopickerMain(
     disruptiveDataNotification: Flow<Int>,
+    modifier: Modifier = Modifier,
     onSearchBarClicked: () -> Unit = {},
     onDismissRequest: () -> Unit = {},
 ) {
@@ -518,15 +554,19 @@ fun PhotopickerMain(
     val host = LocalEmbeddedState.current?.host
     Box(
         modifier =
-            if (SdkLevel.isAtLeastU() && isEmbedded && host != null) {
-                // Transfer touch gestures to host in embedded in the [PointerEventPass.Final] pass.
-                // This will ensure that if no UI elements in Photopicker can consume the touch
-                // gesture, then the touch gesture will automatically be transferred to the host.
-                Modifier.fillMaxWidth()
-                    .transferTouchesToHostInEmbedded(host = host, pass = PointerEventPass.Final)
-            } else {
-                Modifier.fillMaxWidth()
-            }
+            modifier.then(
+                if (SdkLevel.isAtLeastU() && isEmbedded && host != null) {
+                    // Transfer touch gestures to host in embedded in the [PointerEventPass.Final]
+                    // pass.
+                    // This will ensure that if no UI elements in Photopicker can consume the touch
+                    // gesture, then the touch gesture will automatically be transferred to the
+                    // host.
+                    Modifier.fillMaxWidth()
+                        .transferTouchesToHostInEmbedded(host = host, pass = PointerEventPass.Final)
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+            )
     ) {
         Column {
             // The navigation bar and banners are drawn above the navigation graph
@@ -656,4 +696,40 @@ private fun Scrim(
             drawRect(color = color, alpha = alpha.coerceIn(0f, 1f))
         }
     }
+}
+
+/** Shared helper method to determine if the LocationMetadataFeature is enabled. */
+@Composable
+fun isLocationMetadataFeatureEnabled(): Boolean {
+    val featureManager = LocalFeatureManager.current
+    return remember(featureManager) {
+        featureManager.isFeatureEnabled(LocationMetadataFeature::class.java)
+    }
+}
+
+/**
+ * Dynamically calculates the modifier for the Selection Bar to ensure it clears any physical OS
+ * bottom cutouts while maintaining standard visual padding.
+ *
+ * TODO(b/515305716): Investigate if the selection bar intercepts with the navigation bar and apply
+ *   the necessary WindowInsets and padding to prevent overlap
+ */
+@Composable
+private fun getSelectionBarModifier(): Modifier {
+    val configuration = LocalPhotopickerConfiguration.current
+    if (configuration.runtimeEnv == PhotopickerRuntimeEnv.DESKTOP) {
+        return Modifier.padding(PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = 0.dp))
+    }
+
+    val bottomCutoutPadding = WindowInsets.displayCutout.asPaddingValues().calculateBottomPadding()
+    val dynamicBottomPadding =
+        max(SELECTION_BAR_MIN_BOTTOM_PADDING - bottomCutoutPadding, SELECTION_BAR_CUTOUT_GAP)
+
+    return Modifier
+        // Apply WindowInsets to the selection bar to prevent it
+        // from drawing over the bottom physical hardware cutout.
+        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom))
+        .padding(
+            PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = dynamicBottomPadding)
+        )
 }

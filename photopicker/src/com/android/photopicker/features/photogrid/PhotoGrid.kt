@@ -97,17 +97,16 @@ import com.android.photopicker.core.selection.LocalSelection
 import com.android.photopicker.core.theme.LocalWindowSizeClass
 import com.android.photopicker.data.model.Media
 import com.android.photopicker.data.model.SelectionDisabledReason
-import com.android.photopicker.extensions.navigateToAlbumGrid
 import com.android.photopicker.extensions.navigateToCategoryGrid
 import com.android.photopicker.extensions.navigateToPhotoGrid
 import com.android.photopicker.extensions.navigateToPreviewMedia
-import com.android.photopicker.features.albumgrid.AlbumGridFeature
 import com.android.photopicker.features.camera.CameraFeature
 import com.android.photopicker.features.camera.CameraViewModel
 import com.android.photopicker.features.categorygrid.CategoryGridFeature
 import com.android.photopicker.features.navigationbar.NavigationBarButton
 import com.android.photopicker.features.preview.PreviewFeature
 import com.android.photopicker.util.LocalLocalizationHelper
+import com.android.providers.media.flags.Flags
 import kotlinx.coroutines.launch
 
 private val MEASUREMENT_BANNER_PADDING =
@@ -126,8 +125,9 @@ private val RECENTS_ROW_COUNT = 3
  */
 @Composable
 fun PhotoGrid(
-    viewModel: PhotoGridViewModel = obtainViewModel(),
-    cameraViewModel: CameraViewModel = obtainViewModel(),
+    viewModel: PhotoGridViewModel =
+        obtainViewModel(isSessionScoped = Flags.photopickerLatencyImprovementsPhaseOne()),
+    cameraViewModel: CameraViewModel = obtainViewModel(isSessionScoped = true),
 ) {
     val navController = LocalNavController.current
     val featureManager = LocalFeatureManager.current
@@ -179,23 +179,8 @@ fun PhotoGrid(
                     val adjustedDragAmount =
                         if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
                     if (adjustedDragAmount < 0) {
-                        // Negative adjusted drag amount indicates navigate to album/category grid
-                        if (featureManager.isFeatureEnabled(AlbumGridFeature::class.java)) {
-                            // Dispatch UI event to indicate switching to albums tab
-                            scope.launch {
-                                events.dispatch(
-                                    Event.LogPhotopickerUIEvent(
-                                        FeatureToken.ALBUM_GRID.token,
-                                        configuration.sessionId,
-                                        configuration.callingPackageUid ?: -1,
-                                        Telemetry.UiEvent.SWITCH_PICKER_TAB,
-                                    )
-                                )
-                            }
-                            navController.navigateToAlbumGrid()
-                        } else if (
-                            featureManager.isFeatureEnabled(CategoryGridFeature::class.java)
-                        ) {
+                        // Negative adjusted drag amount indicates navigate to category grid
+                        if (featureManager.isFeatureEnabled(CategoryGridFeature::class.java)) {
                             // Dispatch UI event to indicate switching to collections tab
                             scope.launch {
                                 events.dispatch(
@@ -214,9 +199,8 @@ fun PhotoGrid(
             )
         }
 
-    val isEmbedded =
-        LocalPhotopickerConfiguration.current.runtimeEnv == PhotopickerRuntimeEnv.EMBEDDED
     val isExpanded = LocalEmbeddedState.current?.isExpanded ?: false
+    val isEmbedded = configuration.runtimeEnv == PhotopickerRuntimeEnv.EMBEDDED
     val isEmbeddedAndCollapsed = isEmbedded && !isExpanded
     val host = LocalEmbeddedState.current?.host
     val photoGridBoxHeight = remember { mutableStateOf(0f) }
@@ -247,18 +231,23 @@ fun PhotoGrid(
                 val localConfig = LocalConfiguration.current
                 val emptyStatePadding =
                     remember(localConfig) { (localConfig.screenHeightDp * .20).dp }
-                val isVideoOnlyMimeType =
-                    LocalPhotopickerConfiguration.current.hasOnlyVideoMimeTypes()
+                val configuration = LocalPhotopickerConfiguration.current
+                val isVideoOnlyMimeType = configuration.hasOnlyVideoMimeTypes()
 
                 EmptyState(
                     modifier =
-                        if (SdkLevel.isAtLeastU() && isEmbedded && host != null) {
-                            // In embedded no need to give extra top padding to make empty
-                            // state title and body clearly visible in collapse mode (small view)
-                            Modifier.fillMaxWidth()
-                        } else {
-                            // Provide 20% of screen height as empty space above
-                            Modifier.fillMaxWidth().padding(top = emptyStatePadding)
+                        when (configuration.runtimeEnv) {
+                            PhotopickerRuntimeEnv.DESKTOP -> Modifier.fillMaxSize()
+                            PhotopickerRuntimeEnv.EMBEDDED -> {
+                                if (SdkLevel.isAtLeastU() && host != null) {
+                                    Modifier.fillMaxWidth()
+                                } else {
+                                    Modifier.fillMaxWidth().padding(top = emptyStatePadding)
+                                }
+                            }
+                            PhotopickerRuntimeEnv.ACTIVITY -> {
+                                Modifier.fillMaxWidth().padding(top = emptyStatePadding)
+                            }
                         },
                     icon = Icons.Outlined.Image,
                     title =

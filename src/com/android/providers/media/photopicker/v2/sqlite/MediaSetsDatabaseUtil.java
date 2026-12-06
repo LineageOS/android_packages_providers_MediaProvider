@@ -32,10 +32,12 @@ import android.util.Pair;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.android.modules.utils.build.SdkLevel;
+import com.android.providers.media.flags.Flags;
+import com.android.providers.media.photopicker.util.MimeFilterUtils;
 import com.android.providers.media.photopicker.v2.model.MediaSetsQuery;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
@@ -45,7 +47,6 @@ import java.util.Locale;
 public class MediaSetsDatabaseUtil {
 
     private static final String TAG = "MediaSetsDatabaseUtil";
-    public static final String DELIMITER = ";";
 
     /**
      * Inserts metadata about a media set into the media sets table. Insertions that violate the
@@ -68,7 +69,7 @@ public class MediaSetsDatabaseUtil {
         requireNonNull(categoryId);
         requireNonNull(authority);
 
-        String mimeTypesAsString = getMimeTypesAsString(mimeTypes);
+        String mimeTypesAsString = MimeFilterUtils.getMimeTypeFilterString(mimeTypes);
         List<ContentValues> insertValues = getMediaSetContentValues(
                 mediaSetMetadataCursor, categoryId, authority, mimeTypesAsString);
 
@@ -125,6 +126,7 @@ public class MediaSetsDatabaseUtil {
      * @param mediaSetPickerId Unique pickerDB id
      * @return mediaSetId and mimeTypes for the given mediaSetPickerId wrapped in a Pair object
      */
+    @NonNull
     public static Pair<String, String[]> getMediaSetIdAndMimeType(
             @NonNull SQLiteDatabase database,
             @NonNull Long mediaSetPickerId) {
@@ -139,11 +141,11 @@ public class MediaSetsDatabaseUtil {
                 ));
         queryBuilder.appendWhereStandalone(String.format(
                 Locale.ROOT,
-                "%s = '%s'",
-                PickerSQLConstants.MediaSetsTableColumns.PICKER_ID.getColumnName(),
-                mediaSetPickerId
-        ));
-        try (Cursor cursor = database.rawQuery(queryBuilder.buildQuery(), /*selectionArgs*/null)) {
+                "%s = ?",
+                PickerSQLConstants.MediaSetsTableColumns.PICKER_ID.getColumnName()
+        ), mediaSetPickerId);
+        try (Cursor cursor = database.rawQuery(
+                queryBuilder.buildQuery(), queryBuilder.getSelectionArgs())) {
             String mediaSetId = "";
             String mimeTypes = "";
             if (cursor.moveToFirst()) {
@@ -151,7 +153,10 @@ public class MediaSetsDatabaseUtil {
                         PickerSQLConstants.MediaSetsTableColumns.MEDIA_SET_ID.getColumnName()));
                 mimeTypes = cursor.getString(cursor.getColumnIndexOrThrow(
                         PickerSQLConstants.MediaSetsTableColumns.MIME_TYPE_FILTER.getColumnName()));
-                return new Pair<>(mediaSetId, mimeTypes.split(MediaSetsDatabaseUtil.DELIMITER));
+                List<String> mimeTypesList = MimeFilterUtils.getMimeTypesAsList(mimeTypes);
+                String[] mimeTypesArray = mimeTypesList != null
+                        ? mimeTypesList.toArray(new String[0]) : null;
+                return new Pair<>(mediaSetId, mimeTypesArray);
             } else {
                 throw new IllegalArgumentException(
                         "No entry found in the database corresponding to "
@@ -168,35 +173,49 @@ public class MediaSetsDatabaseUtil {
      * @return Cursor containing metadata of the media sets under the given category limited by the
      * page size sent in the query.
      */
+    @NonNull
     public static Cursor getMediaSetsForCategory(
             @NonNull SQLiteDatabase database, @NonNull MediaSetsQuery mediaSetsQuery) {
         requireNonNull(database);
         requireNonNull(mediaSetsQuery);
 
         try {
-            database.beginTransactionNonExclusive();
+            if (Flags.photopickerLatencyImprovementsPhaseOne() && SdkLevel.isAtLeastV()) {
+                database.beginTransactionReadOnly();
+            } else {
+                database.beginTransactionNonExclusive();
+            }
 
             // Get the media sets metadata for the current page
-            Cursor pageData = database.rawQuery(
-                    getMediaSetsPageQuery(mediaSetsQuery, database),
-                    /*selectionArgs*/ null
-            );
+            final ParameterizedQuery pageQuery =
+                    getMediaSetsPageQuery(mediaSetsQuery, database);
+            Cursor pageData = database.rawQuery(pageQuery.getSql(), pageQuery.getSelectionArgs());
 
             Bundle extras = new Bundle();
 
             // Get the paging data for the next page
-            Cursor nextPageKeyCursor = database.rawQuery(
-                    getMediaSetsNextPageKeyQuery(mediaSetsQuery, database),
-                    /*selectionArgs*/ null
-            );
-            addNextPageKey(extras, nextPageKeyCursor);
+            final ParameterizedQuery nextPageKeyQuery =
+                    getMediaSetsNextPageKeyQuery(mediaSetsQuery, database);
+            if (nextPageKeyQuery != null && nextPageKeyQuery.getSql() != null) {
+                try (Cursor nextPageKeyCursor = database.rawQuery(
+                        nextPageKeyQuery.getSql(),
+                        nextPageKeyQuery.getSelectionArgs()
+                )) {
+                    addNextPageKey(extras, nextPageKeyCursor);
+                }
+            }
 
             // Get the paging data for the prev page
-            Cursor prevPageKeyCursor = database.rawQuery(
-                    getMediaSetsPrevPageKeyQuery(mediaSetsQuery, database),
-                    /*selectionArgs*/ null
-            );
-            addPrevPageKey(extras, prevPageKeyCursor);
+            final ParameterizedQuery prevPageQuery =
+                    getMediaSetsPrevPageKeyQuery(mediaSetsQuery, database);
+            if (prevPageQuery != null && prevPageQuery.getSql() != null) {
+                try (Cursor prevPageKeyCursor = database.rawQuery(
+                        prevPageQuery.getSql(),
+                        prevPageQuery.getSelectionArgs()
+                )) {
+                    addPrevPageKey(extras, prevPageKeyCursor);
+                }
+            }
 
             if (database.inTransaction()) {
                 database.setTransactionSuccessful();
@@ -215,7 +234,8 @@ public class MediaSetsDatabaseUtil {
     /**
      * Returns the query to fetch media sets metadata for the currently requested page
      */
-    private static String getMediaSetsPageQuery(
+    @NonNull
+    private static ParameterizedQuery getMediaSetsPageQuery(
             @NonNull MediaSetsQuery query, @NonNull SQLiteDatabase database) {
 
         requireNonNull(database);
@@ -260,15 +280,19 @@ public class MediaSetsDatabaseUtil {
             query.addPickerIdWhereClause(queryBuilder, query, /*isSortOrderAsc*/ false);
         }
 
-        return queryBuilder.buildQuery();
+        return new ParameterizedQuery(queryBuilder.buildQuery(), queryBuilder.getBindArguments());
     }
 
 
     /**
      * Returns the query to fetch paging params for the next page of media sets
      */
-    static String getMediaSetsNextPageKeyQuery(
-            MediaSetsQuery query, SQLiteDatabase database) {
+    @Nullable
+    static ParameterizedQuery getMediaSetsNextPageKeyQuery(
+            @NonNull MediaSetsQuery query, @NonNull SQLiteDatabase database) {
+        if (query.getPageSize() == Integer.MAX_VALUE) {
+            return null;
+        }
         SelectSQLiteQueryBuilder queryBuilder = new SelectSQLiteQueryBuilder(database)
                 .setTables(PickerSQLConstants.Table.MEDIA_SETS.name())
                 .setProjection(List.of(
@@ -290,10 +314,11 @@ public class MediaSetsDatabaseUtil {
         // Items after the next page key
         query.addPickerIdWhereClause(queryBuilder, query, /*isSortOrderAsc*/ false);
 
-        return queryBuilder.buildQuery();
+        return new ParameterizedQuery(queryBuilder.buildQuery(), queryBuilder.getBindArguments());
     }
 
-    private static void addNextPageKey(Bundle extraArgs, Cursor nextPageKeyCursor) {
+    private static void addNextPageKey(
+            @NonNull Bundle extraArgs, @NonNull Cursor nextPageKeyCursor) {
         if (nextPageKeyCursor.moveToFirst()) {
             final int pickerIdColumnIndex = nextPageKeyCursor.getColumnIndex(
                     PickerSQLConstants.MediaSetsTableColumns.PICKER_ID.getColumnName()
@@ -310,8 +335,12 @@ public class MediaSetsDatabaseUtil {
     /**
      * Returns the query to fetch paging params for the previous page of media sets
      */
-    private static String getMediaSetsPrevPageKeyQuery(
-            MediaSetsQuery query, SQLiteDatabase database) {
+    @Nullable
+    private static ParameterizedQuery getMediaSetsPrevPageKeyQuery(
+            @NonNull MediaSetsQuery query, @NonNull SQLiteDatabase database) {
+        if (query.getPageSize() == Integer.MAX_VALUE) {
+            return null;
+        }
         SelectSQLiteQueryBuilder queryBuilder = new SelectSQLiteQueryBuilder(database)
                 .setTables(PickerSQLConstants.Table.MEDIA_SETS.name())
                 .setProjection(List.of(
@@ -332,10 +361,11 @@ public class MediaSetsDatabaseUtil {
         // Items before the current page key
         query.addPickerIdWhereClause(queryBuilder, query, /*isSortOrderAsc*/ true);
 
-        return queryBuilder.buildQuery();
+        return new ParameterizedQuery(queryBuilder.buildQuery(), queryBuilder.getBindArguments());
     }
 
-    private static void addPrevPageKey(Bundle extraArgs, Cursor prevPageKeyCursor) {
+    private static void addPrevPageKey(
+            @NonNull Bundle extraArgs, @NonNull Cursor prevPageKeyCursor) {
         if (prevPageKeyCursor.moveToLast()) {
             final int pickerIdColumnIndex = prevPageKeyCursor.getColumnIndex(
                     PickerSQLConstants.MediaSetsTableColumns.PICKER_ID.getColumnName()
@@ -357,6 +387,7 @@ public class MediaSetsDatabaseUtil {
      *                      key needs to be updated
      * @return The cursor which contains the media resume key for the media in that media set
      */
+    @NonNull
     public static String getMediaResumeKey(
             @NonNull SQLiteDatabase database, @NonNull Long mediaPickerId) {
         requireNonNull(database);
@@ -369,22 +400,23 @@ public class MediaSetsDatabaseUtil {
                 .setTables(PickerSQLConstants.Table.MEDIA_SETS.name())
                 .setProjection(projection);
         queryBuilder.appendWhereStandalone(
-                String.format(Locale.ROOT, " %s = '%s' ",
-                        PickerSQLConstants.MediaSetsTableColumns.PICKER_ID.getColumnName(),
-                        mediaPickerId)
+                String.format(Locale.ROOT, " %s = ? ",
+                        PickerSQLConstants.MediaSetsTableColumns.PICKER_ID.getColumnName()),
+                mediaPickerId
         );
 
-        Cursor cursor = database.rawQuery(queryBuilder.buildQuery(), /*selectionArgs*/ null);
-
-        if (cursor.moveToFirst()) {
-            return cursor.getString(cursor.getColumnIndexOrThrow(
-                    PickerSQLConstants.MediaSetsTableColumns.MEDIA_IN_MEDIA_SET_SYNC_RESUME_KEY
-                            .getColumnName()));
-        } else {
-            // Cursor is empty
-            // No match for the mediaSetPickerId found, throwing an error
-            throw new RuntimeException("mediaSetPickerId " + mediaPickerId + " not found in "
-                    + "the media_sets table");
+        try (Cursor cursor = database.rawQuery(
+                queryBuilder.buildQuery(), queryBuilder.getSelectionArgs())) {
+            if (cursor.moveToFirst()) {
+                return cursor.getString(cursor.getColumnIndexOrThrow(
+                        PickerSQLConstants.MediaSetsTableColumns.MEDIA_IN_MEDIA_SET_SYNC_RESUME_KEY
+                                .getColumnName()));
+            } else {
+                // Cursor is empty
+                // No match for the mediaSetPickerId found, throwing an error
+                throw new RuntimeException("mediaSetPickerId " + mediaPickerId + " not found in "
+                        + "the media_sets table");
+            }
         }
     }
 
@@ -413,11 +445,10 @@ public class MediaSetsDatabaseUtil {
                 updateValues,
                 String.format(
                         Locale.ROOT,
-                        "%s = '%s'",
-                        PickerSQLConstants.MediaSetsTableColumns.PICKER_ID.getColumnName(),
-                        mediaSetPickerId
+                        "%s = ?",
+                        PickerSQLConstants.MediaSetsTableColumns.PICKER_ID.getColumnName()
                 ),
-                null
+                new String[] { String.valueOf(mediaSetPickerId) }
         );
     }
 
@@ -451,9 +482,27 @@ public class MediaSetsDatabaseUtil {
     }
 
     /**
+     * Deletes all rows from the MediaSets table.
+     */
+    public static void clearMediaSetsCache(@NonNull SQLiteDatabase database) {
+        requireNonNull(database);
+        try {
+            int deletedRows = database.delete(
+                    PickerSQLConstants.Table.MEDIA_SETS.name(),
+                    /* whereClause */ null,
+                    /* whereArgs */ null);
+            Log.d(TAG, "Deleted " + deletedRows + " rows from the media sets table.");
+        } catch (Exception exception) {
+            Log.e(TAG, "couldn't clear the media sets table due to " + exception);
+        }
+    }
+
+
+    /**
      * Fetches the generated database ids, also called media_set_picker_id for the given
      * categoryId
      */
+    @NonNull
     public static List<String> getMediaSetPickerIdsForGivenCategoryId(
             @NonNull SQLiteDatabase database,
             @NonNull String categoryId,
@@ -472,18 +521,19 @@ public class MediaSetsDatabaseUtil {
                 .setTables(PickerSQLConstants.Table.MEDIA_SETS.name())
                 .setProjection(projection);
         queryBuilder.appendWhereStandalone(
-                String.format(Locale.ROOT, " %s = '%s' ",
-                        PickerSQLConstants.MediaSetsTableColumns.CATEGORY_ID.getColumnName(),
-                        categoryId)
+                String.format(Locale.ROOT, " %s = ? ",
+                        PickerSQLConstants.MediaSetsTableColumns.CATEGORY_ID.getColumnName()),
+                categoryId
         );
         queryBuilder.appendWhereStandalone(
-                String.format(Locale.ROOT, " %s = '%s' ",
+                String.format(Locale.ROOT, " %s = ? ",
                         PickerSQLConstants.MediaSetsTableColumns.MEDIA_SET_AUTHORITY
-                                .getColumnName(),
-                        authority)
+                                .getColumnName()),
+                authority
         );
 
-        try (Cursor cursor = database.rawQuery(queryBuilder.buildQuery(), /*selectionArgs*/ null)) {
+        try (Cursor cursor = database.rawQuery(
+                queryBuilder.buildQuery(), queryBuilder.getSelectionArgs())) {
             if (cursor.moveToFirst()) {
                 do {
                     int pickerIdIndex = cursor.getColumnIndex(
@@ -496,8 +546,10 @@ public class MediaSetsDatabaseUtil {
         return mediaSetPickerIds;
     }
 
+    @NonNull
     private static List<ContentValues> getMediaSetContentValues(
-            Cursor mediaSetCursor, String categoryId, String authority, String mimeTypes) {
+            @NonNull Cursor mediaSetCursor, @NonNull String categoryId,
+            @NonNull String authority, @Nullable String mimeTypes) {
 
         List<ContentValues> contentValuesList = new ArrayList<>();
 
@@ -547,16 +599,5 @@ public class MediaSetsDatabaseUtil {
             } while (mediaSetCursor.moveToNext());
         }
         return contentValuesList;
-    }
-
-
-    private static String getMimeTypesAsString(@Nullable List<String> mimeTypes) {
-        if (mimeTypes == null || mimeTypes.isEmpty()) {
-            return "";
-        }
-        List<String> modifiableList = new ArrayList<>(mimeTypes);
-        modifiableList.replaceAll(s -> s.toLowerCase(Locale.ROOT));
-        modifiableList.sort(Comparator.naturalOrder());
-        return String.join(DELIMITER, modifiableList);
     }
 }

@@ -19,6 +19,12 @@ package com.android.providers.media.photopicker.v2;
 import static android.provider.MediaStore.MY_USER_ID;
 import static android.provider.MediaStore.PER_USER_RANGE;
 
+import static com.android.providers.media.photopicker.sync.PickerSyncManager.EXTRA_MIME_TYPES;
+import static com.android.providers.media.photopicker.sync.PickerSyncManager.SYNC_CLOUD_ONLY;
+import static com.android.providers.media.photopicker.sync.PickerSyncManager.SYNC_LOCAL_ONLY;
+import static com.android.providers.media.photopicker.sync.PickerSyncManager.SYNC_WORKER_INPUT_ALLOWED_PROVIDERS;
+import static com.android.providers.media.photopicker.sync.PickerSyncManager.SYNC_WORKER_INPUT_AUTHORITY;
+import static com.android.providers.media.photopicker.sync.PickerSyncManager.SYNC_WORKER_INPUT_SYNC_SOURCE;
 import static com.android.providers.media.photopicker.util.PickerDbTestUtils.ALBUM_ID;
 import static com.android.providers.media.photopicker.util.PickerDbTestUtils.CLOUD_ID;
 import static com.android.providers.media.photopicker.util.PickerDbTestUtils.CLOUD_ID_1;
@@ -92,6 +98,7 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
+import android.content.res.Resources;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.database.MergeCursor;
@@ -101,6 +108,7 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Process;
 import android.os.UserHandle;
+import android.os.UserManager;
 import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.annotations.RequiresFlagsEnabled;
@@ -116,6 +124,7 @@ import android.util.Pair;
 import androidx.test.InstrumentationRegistry;
 import androidx.test.filters.SdkSuppress;
 import androidx.test.runner.AndroidJUnit4;
+import androidx.work.Data;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.OneTimeWorkRequest;
 import androidx.work.Operation;
@@ -125,6 +134,7 @@ import androidx.work.WorkManager;
 import com.android.providers.media.MediaProvider;
 import com.android.providers.media.PickerUriResolver;
 import com.android.providers.media.TestConfigStore;
+import com.android.providers.media.WorkManagerInitializer;
 import com.android.providers.media.cloudproviders.CloudProviderPrimary;
 import com.android.providers.media.cloudproviders.SearchProvider;
 import com.android.providers.media.flags.Flags;
@@ -136,17 +146,23 @@ import com.android.providers.media.photopicker.data.PickerDatabaseHelper;
 import com.android.providers.media.photopicker.data.PickerDbFacade;
 import com.android.providers.media.photopicker.data.model.UserId;
 import com.android.providers.media.photopicker.sync.PickerSyncLockManager;
+import com.android.providers.media.photopicker.sync.SyncTracker;
+import com.android.providers.media.photopicker.sync.SyncTrackerRegistry;
+import com.android.providers.media.photopicker.util.MimeFilterUtils;
 import com.android.providers.media.photopicker.util.PickerDbTestUtils;
 import com.android.providers.media.photopicker.util.exceptions.RequestObsoleteException;
 import com.android.providers.media.photopicker.v2.model.MediaGroup;
 import com.android.providers.media.photopicker.v2.model.MediaInMediaSetSyncRequestParams;
+import com.android.providers.media.photopicker.v2.model.MediaQuery;
 import com.android.providers.media.photopicker.v2.model.MediaSetsSyncRequestParams;
 import com.android.providers.media.photopicker.v2.model.MediaSource;
 import com.android.providers.media.photopicker.v2.model.SearchSuggestion;
 import com.android.providers.media.photopicker.v2.model.SearchSuggestionRequest;
 import com.android.providers.media.photopicker.v2.model.SearchTextRequest;
+import com.android.providers.media.photopicker.v2.sqlite.CategoriesAndAlbumsCacheUtils;
 import com.android.providers.media.photopicker.v2.sqlite.MediaInMediaSetsDatabaseUtil;
 import com.android.providers.media.photopicker.v2.sqlite.MediaSetsDatabaseUtil;
+import com.android.providers.media.photopicker.v2.sqlite.PickerMediaDatabaseUtil;
 import com.android.providers.media.photopicker.v2.sqlite.PickerSQLConstants;
 import com.android.providers.media.photopicker.v2.sqlite.SearchResultsDatabaseUtil;
 import com.android.providers.media.photopicker.v2.sqlite.SearchSuggestionsDatabaseUtils;
@@ -165,9 +181,9 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 
-import java.io.File;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -189,6 +205,8 @@ public class PickerDataLayerV2Test {
     private PickerSyncController mMockSyncController;
     @Mock
     private Context mMockContext;
+    @Mock
+    private UserManager mMockUserManager;
     @Mock
     private PackageManager mMockPackageManager;
     @Mock
@@ -246,8 +264,7 @@ public class PickerDataLayerV2Test {
         initMocks(this);
         PickerSyncController.setInstance(mMockSyncController);
         mContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        File dbPath = mContext.getDatabasePath(PickerDatabaseHelper.PICKER_DATABASE_NAME);
-        dbPath.delete();
+        mContext.deleteDatabase(PickerDatabaseHelper.PICKER_DATABASE_NAME);
         mFacade = new PickerDbFacade(mContext, new PickerSyncLockManager(), LOCAL_PROVIDER);
         mFacade.setCloudProvider(CLOUD_PROVIDER);
         mLocalProvider = new TestContentProvider();
@@ -266,11 +283,14 @@ public class PickerDataLayerV2Test {
         doReturn(mCategoriesState).when(mMockSyncController).getCategoriesState();
         doReturn(new PickerSyncLockManager()).when(mMockSyncController).getPickerSyncLockManager();
         doReturn(mMockContentResolver).when(mMockContext).getContentResolver();
-        doReturn(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
-                    .getTargetContext().getResources())
-                .when(mMockContext).getResources();
-
+        Resources resources = androidx.test.platform.app.InstrumentationRegistry
+                .getInstrumentation().getTargetContext().getResources();
+        doReturn(resources).when(mMockContext).getResources();
+        doReturn(mMockContext).when(mMockContext).getApplicationContext();
         doReturn(Process.myUserHandle()).when(mMockContext).getUser();
+        doReturn(Context.USER_SERVICE).when(mMockContext).getSystemServiceName(UserManager.class);
+        doReturn(mMockUserManager).when(mMockContext).getSystemService(Context.USER_SERVICE);
+        doReturn(true).when(mMockUserManager).isUserUnlocked();
 
         mTestConfigStore = new TestConfigStore();
 
@@ -287,6 +307,11 @@ public class PickerDataLayerV2Test {
         if (mFacade != null) {
             mFacade.setCloudProvider(null);
         }
+        WorkManager workManager = WorkManagerInitializer.getWorkManager(mContext);
+        if (workManager != null) {
+            workManager.cancelAllWork();
+        }
+        SyncTrackerRegistry.clearAllSyncTrackers();
     }
 
     @Test
@@ -1787,13 +1812,12 @@ public class PickerDataLayerV2Test {
                         PickerSQLConstants.MediaGroupResponseColumns.DISPLAY_NAME.getColumnName()));
                 assertEquals(displayName1, retrievedDisplayName1);
                 String retrievedUri1 = mediaSets.getString(mediaSets.getColumnIndexOrThrow(
-                        PickerSQLConstants.MediaGroupResponseColumns.UNWRAPPED_COVER_URI
-                                .getColumnName()
+                        PickerSQLConstants.MediaGroupResponseColumns
+                                .UNWRAPPED_COVER_URI.getColumnName()
                 ));
                 assertTrue(retrievedUri1.contains(coverId1));
                 String retrievedBadgeUri1 = mediaSets.getString(mediaSets.getColumnIndexOrThrow(
-                        PickerSQLConstants.MediaGroupResponseColumns.BADGE_ICON_URI
-                                .getColumnName()
+                        PickerSQLConstants.MediaGroupResponseColumns.BADGE_ICON_URI.getColumnName()
                 ));
                 String expectedBadgeUri = String.format(
                         Locale.ROOT,
@@ -1809,13 +1833,12 @@ public class PickerDataLayerV2Test {
                         PickerSQLConstants.MediaGroupResponseColumns.DISPLAY_NAME.getColumnName()));
                 assertEquals(displayName2, retrievedDisplayName2);
                 String retrievedUri2 = mediaSets.getString(mediaSets.getColumnIndexOrThrow(
-                        PickerSQLConstants.MediaGroupResponseColumns.UNWRAPPED_COVER_URI
-                                .getColumnName()
+                        PickerSQLConstants.MediaGroupResponseColumns
+                                .UNWRAPPED_COVER_URI.getColumnName()
                 ));
                 assertTrue(retrievedUri2.contains(coverId2));
                 String retrievedBadgeUri2 = mediaSets.getString(mediaSets.getColumnIndexOrThrow(
-                        PickerSQLConstants.MediaGroupResponseColumns.BADGE_ICON_URI
-                                .getColumnName()
+                        PickerSQLConstants.MediaGroupResponseColumns.BADGE_ICON_URI.getColumnName()
                 ));
                 assertNull(retrievedBadgeUri2);
             }
@@ -1982,7 +2005,7 @@ public class PickerDataLayerV2Test {
         }
     }
 
-   @Test
+    @Test
     public void testQueryMediaForPreSelection_ignoresCrossUserUris() {
         Cursor cursorLocal = getMediaCursor(LOCAL_ID_1, DATE_TAKEN_MS, GENERATION_MODIFIED,
                 /* mediaStoreUri */ null, /* sizeBytes */ 1, MP4_VIDEO_MIME_TYPE,
@@ -2663,6 +2686,7 @@ public class PickerDataLayerV2Test {
         assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor2, 1);
         assertAddMediaOperation(mFacade, CLOUD_PROVIDER, cursor3, 1);
 
+        doReturn(mFacade).when(mMockSyncController).getDbFacade();
         doReturn(true).when(mMockSyncController).shouldQueryCloudMedia(any());
         doReturn(true).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
 
@@ -2854,6 +2878,8 @@ public class PickerDataLayerV2Test {
         doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any());
         doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
 
+        doReturn(mFacade).when(mMockSyncController).getDbFacade();
+
         try (Cursor cr = PickerDataLayerV2.queryAlbums(
                 mMockContext, getMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, /* pageSize */ 10,
                         new ArrayList<>(Arrays.asList(LOCAL_PROVIDER, CLOUD_PROVIDER))))) {
@@ -3041,7 +3067,18 @@ public class PickerDataLayerV2Test {
     }
 
     @Test
-    public void testLocalAlbumMediaQuery() {
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testLocalAlbumMediaQuery_latencyImprovementsFlagOn() {
+        testLocalAlbumMediaQuery();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testLocalAlbumMediaQuery_latencyImprovementsFlagOff() {
+        testLocalAlbumMediaQuery();
+    }
+
+    private void testLocalAlbumMediaQuery() {
         Cursor cursor1 = getAlbumMediaCursor(LOCAL_ID_1, /* cloudId */ null, DATE_TAKEN_MS + 1);
         Cursor cursor2 = getAlbumMediaCursor(LOCAL_ID_2, /* cloudId */ null, DATE_TAKEN_MS);
         Cursor cursor3 = getAlbumMediaCursor(/* localId */ null, CLOUD_ID_1, DATE_TAKEN_MS);
@@ -3082,7 +3119,18 @@ public class PickerDataLayerV2Test {
     }
 
     @Test
-    public void testCloudAlbumMediaQuery() {
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testCloudAlbumMediaQuery_latencyImprovementsFlagOn() {
+        testCloudAlbumMediaQuery();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testCloudAlbumMediaQuery_latencyImprovementsFlagOff() {
+        testCloudAlbumMediaQuery();
+    }
+
+    private void testCloudAlbumMediaQuery() {
         Cursor cursor1 = getAlbumMediaCursor(LOCAL_ID_1, /* cloudId */ null, DATE_TAKEN_MS);
         Cursor cursor2 = getAlbumMediaCursor(/* localId */ null, CLOUD_ID_1, DATE_TAKEN_MS);
 
@@ -3119,7 +3167,18 @@ public class PickerDataLayerV2Test {
     }
 
     @Test
-    public void testCloudAlbumMediaQueryWithLocalCopyOfCloudItem() {
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testCloudAlbumMediaQueryWithLocalCopyOfCloudItem_latencyImprovementsFlagOn() {
+        testCloudAlbumMediaQueryWithLocalCopyOfCloudItem();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testCloudAlbumMediaQueryWithLocalCopyOfCloudItem_latencyImprovementsFlagOff() {
+        testCloudAlbumMediaQueryWithLocalCopyOfCloudItem();
+    }
+
+    private void testCloudAlbumMediaQueryWithLocalCopyOfCloudItem() {
         // Item 1: present both locally and on cloud (deduped)
         Cursor cursor1 = getAlbumMediaCursor(LOCAL_ID_1, CLOUD_ID_1, DATE_TAKEN_MS);
         // Item 2: purely cloud
@@ -3162,7 +3221,18 @@ public class PickerDataLayerV2Test {
     }
 
     @Test
-    public void testCloudAlbumMediaQueryWhenCloudIsDisabled() {
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testCloudAlbumMediaQueryWhenCloudIsDisabled_latencyImprovementsFlagOn() {
+        testCloudAlbumMediaQueryWhenCloudIsDisabled();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testCloudAlbumMediaQueryWhenCloudIsDisabled_latencyImprovementsFlagOff() {
+        testCloudAlbumMediaQueryWhenCloudIsDisabled();
+    }
+
+    private void testCloudAlbumMediaQueryWhenCloudIsDisabled() {
         Cursor cursor1 = getAlbumMediaCursor(LOCAL_ID_1, /* cloudId */ null, DATE_TAKEN_MS + 1);
         Cursor cursor2 = getAlbumMediaCursor(LOCAL_ID_2, /* cloudId */ null, DATE_TAKEN_MS);
         Cursor cursor3 = getAlbumMediaCursor(/* localId */ null, CLOUD_ID_1, DATE_TAKEN_MS);
@@ -3844,6 +3914,64 @@ public class PickerDataLayerV2Test {
                     .that(cr.getExtras().getInt(PickerSQLConstants.MediaResponseExtras
                             .ITEMS_AFTER_COUNT.getKey(), Integer.MIN_VALUE))
                     .isEqualTo(0);
+        }
+    }
+
+    /**
+     * Verifies that when the next page key query returns null (e.g., when page size is unlimited),
+     * the calling method queryMedia runs successfully without throwing an exception.
+     */
+    @Test
+    public void testPaginationUnlimitedPageSize() {
+        Cursor cursor1 = getLocalMediaCursor(LOCAL_ID, DATE_TAKEN_MS);
+        Cursor cursor2 = getLocalMediaCursor(LOCAL_ID_1, DATE_TAKEN_MS + 1);
+
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor1, 1);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor2, 1);
+
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any());
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
+
+        Bundle extras = new Bundle();
+        extras.putInt("current_page_size", Integer.MAX_VALUE);
+        extras.putInt("next_page_size", Integer.MAX_VALUE);
+        extras.putStringArrayList("providers",
+                new ArrayList<>(Arrays.asList(LOCAL_PROVIDER, CLOUD_PROVIDER)));
+        extras.putString("intent_action", MediaStore.ACTION_PICK_IMAGES);
+        MediaQuery query = new MediaQuery(extras);
+
+        try (Cursor cr = PickerMediaDatabaseUtil.queryMedia(
+                mMockContext, mMockSyncController, query, LOCAL_PROVIDER, CLOUD_PROVIDER)) {
+            assertWithMessage(
+                    "Unexpected number of rows in media query result")
+                    .that(cr.getCount()).isEqualTo(2);
+
+            cr.moveToFirst();
+            assertMediaCursor(cr, LOCAL_ID_1, LOCAL_PROVIDER, DATE_TAKEN_MS + 1,
+                    MP4_VIDEO_MIME_TYPE);
+
+            cr.moveToNext();
+            assertMediaCursor(cr, LOCAL_ID, LOCAL_PROVIDER, DATE_TAKEN_MS, MP4_VIDEO_MIME_TYPE);
+
+            assertWithMessage("Unexpected value of next date taken in the media cursor.")
+                    .that(cr.getExtras().getLong(PickerSQLConstants.MediaResponseExtras
+                            .NEXT_PAGE_DATE_TAKEN.getKey(), Long.MIN_VALUE))
+                    .isEqualTo(Long.MIN_VALUE);
+
+            assertWithMessage("Unexpected value of next picker id in the media cursor.")
+                    .that(cr.getExtras().getLong(PickerSQLConstants.MediaResponseExtras
+                            .NEXT_PAGE_ID.getKey(), Long.MIN_VALUE))
+                    .isEqualTo(Long.MIN_VALUE);
+
+            assertWithMessage("Unexpected value of prev date taken in the media cursor.")
+                    .that(cr.getExtras().getLong(PickerSQLConstants.MediaResponseExtras
+                            .PREV_PAGE_DATE_TAKEN.getKey(), Long.MIN_VALUE))
+                    .isEqualTo(Long.MIN_VALUE);
+
+            assertWithMessage("Unexpected value of prev picker id in the media cursor.")
+                    .that(cr.getExtras().getLong(PickerSQLConstants.MediaResponseExtras
+                            .PREV_PAGE_ID.getKey(), Long.MIN_VALUE))
+                    .isEqualTo(Long.MIN_VALUE);
         }
     }
 
@@ -4635,6 +4763,59 @@ public class PickerDataLayerV2Test {
     }
 
     @Test
+    public void testTriggerCategoriesAndAlbumsSyncRequest() {
+        doReturn(LOCAL_PROVIDER).when(mMockSyncController).getLocalProvider();
+        doReturn(CloudProviderPrimary.AUTHORITY).when(mMockSyncController)
+                .getCloudProviderOrDefault(any());
+        doReturn(mMockOperation).when(mMockWorkManager)
+                .enqueueUniqueWork(anyString(), any(ExistingWorkPolicy.class),
+                        any(OneTimeWorkRequest.class));
+        doReturn(mMockFuture).when(mMockOperation).getResult();
+
+        Bundle extras = new Bundle();
+        extras.putStringArrayList("providers", new ArrayList<>(List.of(
+                LOCAL_PROVIDER, CloudProviderPrimary.AUTHORITY)));
+        extras.putStringArrayList("mime_types", new ArrayList<>(List.of("image/*", "video/*")));
+
+        PickerDataLayerV2.triggerCategoriesAndAlbumsSync(extras, mContext, mMockWorkManager);
+
+        ArgumentCaptor<OneTimeWorkRequest> workRequestCaptor =
+                ArgumentCaptor.forClass(OneTimeWorkRequest.class);
+        // Assert that both local and cloud syncs were scheduled
+        verify(mMockWorkManager, times(2))
+                .enqueueUniqueWork(anyString(), any(ExistingWorkPolicy.class),
+                        workRequestCaptor.capture());
+
+        List<OneTimeWorkRequest> requests = workRequestCaptor.getAllValues();
+        assertThat(requests.size()).isEqualTo(2);
+
+        // Verify local sync request
+        Data localInputData = requests.get(0).getWorkSpec().input;
+        assertThat(localInputData.getString(SYNC_WORKER_INPUT_AUTHORITY))
+                .isEqualTo(LOCAL_PROVIDER);
+        assertThat(localInputData.getInt(SYNC_WORKER_INPUT_SYNC_SOURCE, -1))
+                .isEqualTo(SYNC_LOCAL_ONLY);
+
+        // Verify cloud sync request
+        Data cloudInputData = requests.get(1).getWorkSpec().input;
+        assertThat(cloudInputData.getString(SYNC_WORKER_INPUT_AUTHORITY))
+                .isEqualTo(CloudProviderPrimary.AUTHORITY);
+        assertThat(cloudInputData.getInt(SYNC_WORKER_INPUT_SYNC_SOURCE, -1))
+                .isEqualTo(SYNC_CLOUD_ONLY);
+
+        // Verify shared inputs
+        for (OneTimeWorkRequest request : requests) {
+            Data inputData = request.getWorkSpec().input;
+            String[] providersArgs = inputData.getStringArray(SYNC_WORKER_INPUT_ALLOWED_PROVIDERS);
+            assertThat(providersArgs).asList().containsExactly(
+                    LOCAL_PROVIDER, CloudProviderPrimary.AUTHORITY);
+            String[] mimeTypesArg = inputData.getStringArray(EXTRA_MIME_TYPES);
+            assertThat(mimeTypesArg).asList().containsExactly("image/*", "video/*");
+        }
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
     public void testQueryCategoriesAndAlbums() {
         doReturn(SearchProvider.AUTHORITY).when(mMockSyncController).getCloudProvider();
         doReturn(SearchProvider.AUTHORITY).when(mMockSyncController)
@@ -4750,6 +4931,7 @@ public class PickerDataLayerV2Test {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
     public void testQueryCategoriesWithCloudAlbumsAsCategories() {
         doReturn(CloudProviderPrimary.AUTHORITY).when(mMockSyncController).getCloudProvider();
         doReturn(CloudProviderPrimary.AUTHORITY).when(mMockSyncController)
@@ -4870,6 +5052,7 @@ public class PickerDataLayerV2Test {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
     public void testQueryCategoriesWithLocalCategories() {
         Cursor videoCursor = getMediaCursor(LOCAL_ID_1, DATE_TAKEN_MS, GENERATION_MODIFIED,
                 /* mediaStoreUri */ null, /* sizeBytes */ 1, MP4_VIDEO_MIME_TYPE,
@@ -5036,6 +5219,7 @@ public class PickerDataLayerV2Test {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
     public void testQueryCategories_invalidCategoryType_categoryCursorSkipped() {
         doReturn(true).when(mMockSyncController).shouldQueryCloudMedia(any());
         doReturn(true).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
@@ -5690,5 +5874,603 @@ public class PickerDataLayerV2Test {
         // insert a grant for the second item inserted in media.
         assertInsertGrantsOperation(mFacade, getMediaGrantsCursor(LOCAL_ID_2), /* writeCount */1);
         return testUid;
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testQueryMedia_flagEnabled_usesFirstPageSyncTracker() {
+        SyncTracker spyFirstPageTracker = org.mockito.Mockito.spy(new SyncTracker());
+        SyncTracker spyFullSyncTracker = org.mockito.Mockito.spy(new SyncTracker());
+        SyncTrackerRegistry.setLocalFirstPageSyncTracker(spyFirstPageTracker);
+        SyncTrackerRegistry.setLocalSyncTracker(spyFullSyncTracker);
+
+        try {
+            try (Cursor cr = PickerDataLayerV2.queryMedia(
+                    mMockContext,
+                    getMediaQueryExtras(
+                            Long.MAX_VALUE,
+                            DATE_TAKEN_MS,
+                            /* pageSize */ 2,
+                            new ArrayList<>(Arrays.asList(LOCAL_PROVIDER))))) {
+                assertNotNull(cr);
+            }
+
+            verify(spyFirstPageTracker, times(1)).pendingSyncFutures();
+            verify(spyFullSyncTracker, times(1)).pendingSyncFutures();
+        } finally {
+            SyncTrackerRegistry.setLocalFirstPageSyncTracker(new SyncTracker());
+            SyncTrackerRegistry.setLocalSyncTracker(new SyncTracker());
+        }
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testQueryMedia_flagDisabled_usesFullSyncTracker() {
+        SyncTracker spyFirstPageTracker = org.mockito.Mockito.spy(new SyncTracker());
+        SyncTracker spyFullSyncTracker = org.mockito.Mockito.spy(new SyncTracker());
+        SyncTrackerRegistry.setLocalFirstPageSyncTracker(spyFirstPageTracker);
+        SyncTrackerRegistry.setLocalSyncTracker(spyFullSyncTracker);
+
+        try {
+            try (Cursor cr = PickerDataLayerV2.queryMedia(
+                    mMockContext,
+                    getMediaQueryExtras(
+                            Long.MAX_VALUE,
+                            DATE_TAKEN_MS,
+                            /* pageSize */ 2,
+                            new ArrayList<>(Arrays.asList(LOCAL_PROVIDER))))) {
+                assertNotNull(cr);
+            }
+
+            verify(spyFirstPageTracker, times(0)).pendingSyncFutures();
+            verify(spyFullSyncTracker, times(1)).pendingSyncFutures();
+        } finally {
+            SyncTrackerRegistry.setLocalFirstPageSyncTracker(new SyncTracker());
+            SyncTrackerRegistry.setLocalSyncTracker(new SyncTracker());
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testQueryAlbumMedia_flagEnabled_usesFirstPageSyncTracker() {
+        SyncTracker spyFirstPageTracker = org.mockito.Mockito.spy(new SyncTracker());
+        SyncTracker spyFullSyncTracker = org.mockito.Mockito.spy(new SyncTracker());
+        SyncTrackerRegistry.setLocalAlbumFirstPageSyncTracker(spyFirstPageTracker);
+        SyncTrackerRegistry.setLocalAlbumFullSyncTracker(spyFullSyncTracker);
+
+        try {
+            try (Cursor cr = PickerDataLayerV2.queryAlbumMedia(
+                    mMockContext,
+                    getAlbumMediaQueryExtras(
+                            Long.MAX_VALUE,
+                            DATE_TAKEN_MS,
+                            /* pageSize */ 2,
+                            new ArrayList<>(Arrays.asList(LOCAL_PROVIDER)),
+                            LOCAL_PROVIDER),
+                    "albumId")) {
+                assertNotNull(cr);
+            }
+
+            verify(spyFirstPageTracker, times(1)).pendingSyncFutures();
+            verify(spyFullSyncTracker, times(0)).pendingSyncFutures();
+        } finally {
+            SyncTrackerRegistry.setLocalAlbumFirstPageSyncTracker(new SyncTracker());
+            SyncTrackerRegistry.setLocalAlbumFullSyncTracker(new SyncTracker());
+        }
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testQueryAlbumMedia_flagDisabled_usesFullSyncTracker() {
+        SyncTracker spyFirstPageTracker = org.mockito.Mockito.spy(new SyncTracker());
+        SyncTracker spyFullSyncTracker = org.mockito.Mockito.spy(new SyncTracker());
+        SyncTrackerRegistry.setLocalAlbumFirstPageSyncTracker(spyFirstPageTracker);
+        SyncTrackerRegistry.setLocalAlbumFullSyncTracker(spyFullSyncTracker);
+
+        try {
+            try (Cursor cr = PickerDataLayerV2.queryAlbumMedia(
+                    mMockContext,
+                    getAlbumMediaQueryExtras(
+                            Long.MAX_VALUE,
+                            DATE_TAKEN_MS,
+                            /* pageSize */ 2,
+                            new ArrayList<>(Arrays.asList(LOCAL_PROVIDER)),
+                            LOCAL_PROVIDER),
+                    "albumId")) {
+                assertNotNull(cr);
+            }
+
+            verify(spyFirstPageTracker, times(0)).pendingSyncFutures();
+            verify(spyFullSyncTracker, times(1)).pendingSyncFutures();
+        } finally {
+            SyncTrackerRegistry.setLocalAlbumFirstPageSyncTracker(new SyncTracker());
+            SyncTrackerRegistry.setLocalAlbumFullSyncTracker(new SyncTracker());
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testQueryCategoriesAndAlbumsFromCache_emptyCache_returnsNull() throws Exception {
+        final String localAuthority = LOCAL_PROVIDER;
+        final List<String> mimeTypes = Arrays.asList("image/*", "video/*");
+
+        // Mock sync controller calls needed for query setup
+        doReturn(localAuthority).when(mMockSyncController).getLocalProvider();
+        doReturn(null).when(mMockSyncController).getCloudProviderOrDefault(any());
+
+        try (Cursor cursor = PickerDataLayerV2.queryCategoriesAndAlbums(
+                mContext,
+                getMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 100,
+                        new ArrayList<>(Arrays.asList(localAuthority)), mimeTypes),
+                /* cancellationSignal */ null,
+                mTestConfigStore)) {
+            assertNull(cursor);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testQueryCategoriesAndAlbumsFromCache() {
+        final String localAuthority = LOCAL_PROVIDER;
+        final List<String> mimeTypes = Arrays.asList("image/*", "video/*");
+
+        // Pre-populate categories cache table
+        final ContentValues categoryValues = new ContentValues();
+        categoryValues.put(
+                PickerSQLConstants.CategoriesTableColumns.CATEGORY_ID.getColumnName(),
+                "cat_camera");
+        categoryValues.put(
+                PickerSQLConstants.CategoriesTableColumns.DISPLAY_NAME.getColumnName(),
+                "Camera Folder");
+        categoryValues.put(PickerSQLConstants.CategoriesTableColumns.CATEGORY_TYPE.getColumnName(),
+                CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_DEVICE_FOLDERS);
+        categoryValues.put(
+                PickerSQLConstants.CategoriesTableColumns.COVER_ID1.getColumnName(),
+                "cover_local_id");
+        categoryValues.put(
+                PickerSQLConstants.CategoriesTableColumns.AUTHORITY.getColumnName(),
+                localAuthority);
+        categoryValues.put(
+                PickerSQLConstants.CategoriesTableColumns.MIME_TYPE_FILTER.getColumnName(),
+                MimeFilterUtils.getMimeTypeFilterString(mimeTypes));
+        categoryValues.put(
+                PickerSQLConstants.CategoriesTableColumns.PREDEFINED_SORT_ORDER.getColumnName(),
+                1);
+
+        CategoriesAndAlbumsCacheUtils.insertCategories(
+                mFacade.getDatabase(), Arrays.asList(categoryValues));
+
+        // Pre-populate albums cache table
+        final ContentValues albumValues = new ContentValues();
+        albumValues.put(
+                PickerSQLConstants.AlbumsTableColumns.ALBUM_ID.getColumnName(),
+                "album_videos");
+        albumValues.put(
+                PickerSQLConstants.AlbumsTableColumns.DISPLAY_NAME.getColumnName(),
+                "Videos Folder");
+        albumValues.put(PickerSQLConstants.AlbumsTableColumns.DATE_TAKEN_MS.getColumnName(), 1000L);
+        albumValues.put(
+                PickerSQLConstants.AlbumsTableColumns.COVER_ID.getColumnName(),
+                "cover_local_id_2");
+        albumValues.put(PickerSQLConstants.AlbumsTableColumns.MEDIA_COUNT.getColumnName(), 5);
+        albumValues.put(
+                PickerSQLConstants.AlbumsTableColumns.AUTHORITY.getColumnName(),
+                localAuthority);
+        albumValues.put(
+                PickerSQLConstants.AlbumsTableColumns.MIME_TYPE_FILTER.getColumnName(),
+                MimeFilterUtils.getMimeTypeFilterString(mimeTypes));
+        albumValues.put(
+                PickerSQLConstants.AlbumsTableColumns.PREDEFINED_SORT_ORDER.getColumnName(),
+                2);
+
+        CategoriesAndAlbumsCacheUtils.insertAlbums(
+                mFacade.getDatabase(), Arrays.asList(albumValues));
+
+        // Mock sync controller calls needed for query setup
+        doReturn(localAuthority).when(mMockSyncController).getLocalProvider();
+        doReturn(null).when(mMockSyncController).getCloudProviderOrDefault(any());
+
+        try (Cursor cursor = PickerDataLayerV2.queryCategoriesAndAlbums(
+                mContext,
+                getMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 100,
+                        new ArrayList<>(Arrays.asList(localAuthority)), mimeTypes),
+                /* cancellationSignal */ null,
+                mTestConfigStore)) {
+            assertNotNull(cursor);
+            assertThat(cursor.getCount()).isEqualTo(2);
+
+            // Row 1: Category (predefined_sort_order 1)
+            assertTrue(cursor.moveToFirst());
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.MEDIA_GROUP.getColumnName())))
+                    .isEqualTo(MediaGroup.CATEGORY.name());
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.GROUP_ID.getColumnName())))
+                    .isEqualTo("cat_camera");
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.DISPLAY_NAME.getColumnName())))
+                    .isEqualTo("Camera Folder");
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.AUTHORITY.getColumnName())))
+                    .isEqualTo(localAuthority);
+
+
+            // Row 2: Album (predefined_sort_order 2)
+            assertTrue(cursor.moveToNext());
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.MEDIA_GROUP.getColumnName())))
+                    .isEqualTo(MediaGroup.ALBUM.name());
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.GROUP_ID.getColumnName())))
+                    .isEqualTo("album_videos");
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.DISPLAY_NAME.getColumnName())))
+                    .isEqualTo("Videos Folder");
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.AUTHORITY.getColumnName())))
+                    .isEqualTo(localAuthority);
+
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testQueryCategoriesAndAlbumsFromCache_cloudSyncPending() throws Exception {
+        final String localAuthority = LOCAL_PROVIDER;
+        final String cloudAuthority = CLOUD_PROVIDER;
+        final List<String> mimeTypes = Arrays.asList("image/*", "video/*");
+
+        // Pre-populate local category
+        final ContentValues localCategory = new ContentValues();
+        localCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.CATEGORY_ID.getColumnName(),
+                "cat_camera");
+        localCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.DISPLAY_NAME.getColumnName(),
+                "Camera Folder");
+        localCategory.put(PickerSQLConstants.CategoriesTableColumns.CATEGORY_TYPE.getColumnName(),
+                CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_DEVICE_FOLDERS);
+        localCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.COVER_ID1.getColumnName(),
+                "cover_local_id");
+        localCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.AUTHORITY.getColumnName(),
+                localAuthority);
+        localCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.MIME_TYPE_FILTER.getColumnName(),
+                MimeFilterUtils.getMimeTypeFilterString(mimeTypes));
+        localCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.PREDEFINED_SORT_ORDER.getColumnName(),
+                1);
+
+        CategoriesAndAlbumsCacheUtils.insertCategories(
+                mFacade.getDatabase(), Arrays.asList(localCategory));
+
+        // Pre-populate cloud category
+        final ContentValues cloudCategory = new ContentValues();
+        cloudCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.CATEGORY_ID.getColumnName(),
+                "cat_people");
+        cloudCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.DISPLAY_NAME.getColumnName(),
+                "People Folder");
+        cloudCategory.put(PickerSQLConstants.CategoriesTableColumns.CATEGORY_TYPE.getColumnName(),
+                CloudMediaProviderContract.MEDIA_CATEGORY_TYPE_PEOPLE_AND_PETS);
+        cloudCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.COVER_ID1.getColumnName(),
+                "cover_cloud_id");
+        cloudCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.AUTHORITY.getColumnName(),
+                cloudAuthority);
+        cloudCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.MIME_TYPE_FILTER.getColumnName(),
+                MimeFilterUtils.getMimeTypeFilterString(mimeTypes));
+        cloudCategory.put(
+                PickerSQLConstants.CategoriesTableColumns.PREDEFINED_SORT_ORDER.getColumnName(),
+                3);
+
+        CategoriesAndAlbumsCacheUtils.insertCategories(
+                mFacade.getDatabase(), Arrays.asList(cloudCategory));
+
+        // Pre-populate cloud album cache table
+        final ContentValues cloudAlbum = new ContentValues();
+        cloudAlbum.put(
+                PickerSQLConstants.AlbumsTableColumns.ALBUM_ID.getColumnName(),
+                "album_videos");
+        cloudAlbum.put(
+                PickerSQLConstants.AlbumsTableColumns.DISPLAY_NAME.getColumnName(),
+                "Videos Folder");
+        cloudAlbum.put(PickerSQLConstants.AlbumsTableColumns.DATE_TAKEN_MS.getColumnName(), 1000L);
+        cloudAlbum.put(
+                PickerSQLConstants.AlbumsTableColumns.COVER_ID.getColumnName(),
+                "cover_cloud_id_2");
+        cloudAlbum.put(PickerSQLConstants.AlbumsTableColumns.MEDIA_COUNT.getColumnName(), 5);
+        cloudAlbum.put(
+                PickerSQLConstants.AlbumsTableColumns.AUTHORITY.getColumnName(),
+                cloudAuthority);
+        cloudAlbum.put(
+                PickerSQLConstants.AlbumsTableColumns.MIME_TYPE_FILTER.getColumnName(),
+                MimeFilterUtils.getMimeTypeFilterString(mimeTypes));
+        cloudAlbum.put(
+                PickerSQLConstants.AlbumsTableColumns.PREDEFINED_SORT_ORDER.getColumnName(),
+                2);
+
+        CategoriesAndAlbumsCacheUtils.insertAlbums(
+                mFacade.getDatabase(), Arrays.asList(cloudAlbum));
+
+        // Mock sync controller calls needed for query setup
+        doReturn(localAuthority).when(mMockSyncController).getLocalProvider();
+        doReturn(cloudAuthority).when(mMockSyncController).getCloudProviderOrDefault(any());
+        doReturn(true).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
+        doReturn(true).when(mMockSyncController).isFullSyncPending(eq(cloudAuthority), eq(false));
+
+        try (Cursor cursor = PickerDataLayerV2.queryCategoriesAndAlbums(
+                mContext,
+                getMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 100,
+                        new ArrayList<>(Arrays.asList(localAuthority, cloudAuthority)), mimeTypes),
+                /* cancellationSignal */ null,
+                mTestConfigStore)) {
+            assertNotNull(cursor);
+            // Should contain: local category "cat_camera" and cloud album "album_videos".
+            // Should NOT contain: cloud category "cat_people" because cloud full sync is pending.
+            assertThat(cursor.getCount()).isEqualTo(2);
+
+            // Row 1: Local Category
+            assertTrue(cursor.moveToFirst());
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.MEDIA_GROUP.getColumnName())))
+                    .isEqualTo(MediaGroup.CATEGORY.name());
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.GROUP_ID.getColumnName())))
+                    .isEqualTo("cat_camera");
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.DISPLAY_NAME.getColumnName())))
+                    .isEqualTo("Camera Folder");
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.AUTHORITY.getColumnName())))
+                    .isEqualTo(localAuthority);
+
+            // Row 2: Cloud Album
+            assertTrue(cursor.moveToNext());
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.MEDIA_GROUP.getColumnName())))
+                    .isEqualTo(MediaGroup.ALBUM.name());
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.GROUP_ID.getColumnName())))
+                    .isEqualTo("album_videos");
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.DISPLAY_NAME.getColumnName())))
+                    .isEqualTo("Videos Folder");
+            assertThat(cursor.getString(cursor.getColumnIndexOrThrow(
+                    PickerSQLConstants.MediaGroupResponseColumns.AUTHORITY.getColumnName())))
+                    .isEqualTo(cloudAuthority);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testAlbumMediaAllVideoMimeTypeFilter_latencyImprovementsFlagOn() {
+        testAlbumMediaAllVideoMimeTypeFilter();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testAlbumMediaAllVideoMimeTypeFilter_latencyImprovementsFlagOff() {
+        testAlbumMediaAllVideoMimeTypeFilter();
+    }
+
+    public void testAlbumMediaAllVideoMimeTypeFilter() {
+        Cursor cursor1 = getMediaCursor(LOCAL_ID_1, DATE_TAKEN_MS, GENERATION_MODIFIED,
+                /* mediaStoreUri */ null, /* sizeBytes */ 1, JPEG_IMAGE_MIME_TYPE,
+                STANDARD_MIME_TYPE_EXTENSION, /* isFavorite */ false);
+        Cursor cursor2 = getMediaCursor(LOCAL_ID_2, DATE_TAKEN_MS, GENERATION_MODIFIED,
+                /* mediaStoreUri */ null, /* sizeBytes */ 2, MP4_VIDEO_MIME_TYPE,
+                STANDARD_MIME_TYPE_EXTENSION, /* isFavorite */ false);
+
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor1, 1);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor2, 1);
+
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_1, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_2, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any());
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
+
+        Bundle queryArgs = getAlbumMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 10,
+                new ArrayList<>(Arrays.asList(LOCAL_PROVIDER)), LOCAL_PROVIDER);
+        queryArgs.putStringArrayList("mime_types", new ArrayList<>(Arrays.asList("video/*")));
+
+        try (Cursor cr = PickerDataLayerV2.queryAlbumMedia(mMockContext, queryArgs, ALBUM_ID)) {
+            assertWithMessage("Unexpected number of rows")
+                    .that(cr.getCount()).isEqualTo(1);
+            cr.moveToFirst();
+            assertMediaCursor(cr, LOCAL_ID_2, LOCAL_PROVIDER, DATE_TAKEN_MS, MP4_VIDEO_MIME_TYPE);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testAlbumMediaLocalMediaSortOrder_latencyImprovementsFlagOn() {
+        testAlbumMediaLocalMediaSortOrder();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testAlbumMediaLocalMediaSortOrder_latencyImprovementsFlagOff() {
+        testAlbumMediaLocalMediaSortOrder();
+    }
+
+    private void testAlbumMediaLocalMediaSortOrder() {
+        Cursor cursor1 = getMediaCursor(LOCAL_ID_1, DATE_TAKEN_MS + 1, GENERATION_MODIFIED,
+                null, 1, MP4_VIDEO_MIME_TYPE, STANDARD_MIME_TYPE_EXTENSION, false);
+        Cursor cursor2 = getMediaCursor(LOCAL_ID_2, DATE_TAKEN_MS, GENERATION_MODIFIED,
+                null, 2, MP4_VIDEO_MIME_TYPE, STANDARD_MIME_TYPE_EXTENSION, false);
+        Cursor cursor3 = getMediaCursor(LOCAL_ID_3, DATE_TAKEN_MS, GENERATION_MODIFIED,
+                null, 2, MP4_VIDEO_MIME_TYPE, STANDARD_MIME_TYPE_EXTENSION, false);
+
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor1, 1);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor2, 1);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor3, 1);
+
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_1, null, DATE_TAKEN_MS + 1), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_2, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_3, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any());
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
+
+        Bundle queryArgs = getAlbumMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 3,
+                new ArrayList<>(Arrays.asList(LOCAL_PROVIDER)), LOCAL_PROVIDER);
+
+        try (Cursor cr = PickerDataLayerV2.queryAlbumMedia(mMockContext, queryArgs, ALBUM_ID)) {
+            assertWithMessage("Unexpected number of rows").that(cr.getCount()).isEqualTo(3);
+            cr.moveToFirst();
+            assertMediaCursor(cr, LOCAL_ID_1, LOCAL_PROVIDER, DATE_TAKEN_MS + 1,
+                    MP4_VIDEO_MIME_TYPE);
+            cr.moveToNext();
+            assertMediaCursor(cr, LOCAL_ID_3, LOCAL_PROVIDER, DATE_TAKEN_MS, MP4_VIDEO_MIME_TYPE);
+            cr.moveToNext();
+            assertMediaCursor(cr, LOCAL_ID_2, LOCAL_PROVIDER, DATE_TAKEN_MS, MP4_VIDEO_MIME_TYPE);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testAlbumMediaPreGrantsForOwnedPhotos_latencyImprovementsFlagOn() {
+        testAlbumMediaPreGrantsForOwnedPhotos();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testAlbumMediaPreGrantsForOwnedPhotos_latencyImprovementsFlagOff() {
+        testAlbumMediaPreGrantsForOwnedPhotos();
+    }
+
+    private void testAlbumMediaPreGrantsForOwnedPhotos() {
+        assumeTrue(MediaProvider.isOwnedPhotosEnabled(Process.myUid()));
+
+        doReturn(mMockPackageManager)
+                .when(mMockContext).getPackageManager();
+        String[] packageNames = new String[]{TEST_PACKAGE_NAME};
+        doReturn(packageNames).when(mMockPackageManager).getPackagesForUid(Process.myUid());
+        Map<String, Integer> idVsExpectedPreGrantedValue = populateMediaAndMediaGrantsTable();
+        int totalCount = idVsExpectedPreGrantedValue.size();
+
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_1, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_2, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_3, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_4, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any());
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
+
+        Bundle queryArgs = getAlbumMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 10,
+                new ArrayList<>(Arrays.asList(LOCAL_PROVIDER)), LOCAL_PROVIDER);
+        queryArgs.putStringArrayList("mime_types", new ArrayList<>(Arrays.asList("image/*")));
+        queryArgs.putString("intent_action", MediaStore.ACTION_USER_SELECT_IMAGES_FOR_APP);
+        queryArgs.putInt(Intent.EXTRA_UID, Process.myUid());
+
+        try (Cursor cr = PickerDataLayerV2.queryAlbumMedia(mMockContext, queryArgs, ALBUM_ID)) {
+            assertWithMessage("Unexpected number of rows")
+                    .that(cr.getCount()).isEqualTo(totalCount);
+
+            cr.moveToFirst();
+            for (int i = 0; i < totalCount; i++) {
+                int id = cr.getInt(cr.getColumnIndexOrThrow("id"));
+                int isPreGranted = cr.getInt(cr.getColumnIndexOrThrow("is_pre_granted"));
+                assertEquals(idVsExpectedPreGrantedValue.get(String.valueOf(id)).intValue(),
+                        isPreGranted);
+                cr.moveToNext();
+            }
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testAlbumMediaPaginationFirstPage_latencyImprovementsFlagOn() {
+        testAlbumMediaPaginationFirstPage();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PHOTOPICKER_LATENCY_IMPROVEMENTS_PHASE_ONE)
+    public void testAlbumMediaPaginationFirstPage_latencyImprovementsFlagOff() {
+        testAlbumMediaPaginationFirstPage();
+    }
+
+    private void testAlbumMediaPaginationFirstPage() {
+        Cursor cursor1 = getLocalMediaCursor(LOCAL_ID, DATE_TAKEN_MS);
+        Cursor cursor2 = getLocalMediaCursor(LOCAL_ID_1, DATE_TAKEN_MS + 1);
+        Cursor cursor3 = getLocalMediaCursor(LOCAL_ID_2, DATE_TAKEN_MS + 2);
+        Cursor cursor4 = getLocalMediaCursor(LOCAL_ID_3, DATE_TAKEN_MS + 3);
+        Cursor cursor5 = getLocalMediaCursor(LOCAL_ID_4, DATE_TAKEN_MS + 4);
+
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor1, 1);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor2, 1);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor3, 1);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor4, 1);
+        assertAddMediaOperation(mFacade, LOCAL_PROVIDER, cursor5, 1);
+
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID, null, DATE_TAKEN_MS), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_1, null, DATE_TAKEN_MS + 1), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_2, null, DATE_TAKEN_MS + 2), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_3, null, DATE_TAKEN_MS + 3), 1, ALBUM_ID);
+        assertAddAlbumMediaOperation(mFacade, LOCAL_PROVIDER,
+                getAlbumMediaCursor(LOCAL_ID_4, null, DATE_TAKEN_MS + 4), 1, ALBUM_ID);
+
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any());
+        doReturn(false).when(mMockSyncController).shouldQueryCloudMedia(any(), any());
+
+        Bundle queryArgs = getAlbumMediaQueryExtras(Long.MAX_VALUE, Long.MAX_VALUE, 3,
+                new ArrayList<>(Arrays.asList(LOCAL_PROVIDER)), LOCAL_PROVIDER);
+
+        try (Cursor cr = PickerDataLayerV2.queryAlbumMedia(mMockContext, queryArgs, ALBUM_ID)) {
+            assertWithMessage("Unexpected number of rows")
+                    .that(cr.getCount()).isEqualTo(3);
+
+            cr.moveToFirst();
+            assertMediaCursor(cr, LOCAL_ID_4, LOCAL_PROVIDER, DATE_TAKEN_MS + 4,
+                    MP4_VIDEO_MIME_TYPE);
+
+            cr.moveToNext();
+            assertMediaCursor(cr, LOCAL_ID_3, LOCAL_PROVIDER, DATE_TAKEN_MS + 3,
+                    MP4_VIDEO_MIME_TYPE);
+
+            cr.moveToNext();
+            assertMediaCursor(cr, LOCAL_ID_2, LOCAL_PROVIDER, DATE_TAKEN_MS + 2,
+                    MP4_VIDEO_MIME_TYPE);
+
+            assertWithMessage("Unexpected value of previous date taken in the media cursor.")
+                    .that(cr.getExtras().getLong(PickerSQLConstants.MediaResponseExtras
+                            .PREV_PAGE_DATE_TAKEN.getKey(), Long.MIN_VALUE))
+                    .isEqualTo(Long.MIN_VALUE);
+
+            assertWithMessage("Unexpected value of previous picker id in the media cursor.")
+                    .that(cr.getExtras().getLong(PickerSQLConstants.MediaResponseExtras
+                            .PREV_PAGE_ID.getKey(), Long.MIN_VALUE))
+                    .isEqualTo(Long.MIN_VALUE);
+
+            assertWithMessage("Unexpected value of next date taken in the media cursor.")
+                    .that(cr.getExtras().getLong(PickerSQLConstants.MediaResponseExtras
+                            .NEXT_PAGE_DATE_TAKEN.getKey(), Long.MIN_VALUE))
+                    .isEqualTo(DATE_TAKEN_MS + 1);
+
+            assertWithMessage("Unexpected value of next picker id in the media cursor.")
+                    .that(cr.getExtras().getLong(PickerSQLConstants.MediaResponseExtras
+                            .NEXT_PAGE_ID.getKey(), Long.MIN_VALUE))
+                    .isEqualTo(2);
+        }
     }
 }

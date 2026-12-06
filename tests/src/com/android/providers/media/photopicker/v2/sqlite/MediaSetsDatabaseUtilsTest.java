@@ -250,6 +250,49 @@ public class MediaSetsDatabaseUtilsTest {
     }
 
     @Test
+    public void testGetMediaSetsForCategoryPaginationUnlimitedPageSize() {
+        // Insert more media sets
+        int totalMediaSetsCount = 3;
+        List<String> mimeTypes = new ArrayList<>();
+        mimeTypes.add(mMimeType);
+
+        for (int setCount = 0; setCount < totalMediaSetsCount; setCount++) {
+            Cursor c = getCursorForMediaSetInsertionTest(
+                    mMediaSetId + setCount,
+                    mDisplayName + setCount,
+                    mCoverId + setCount
+            );
+            long insertResult = MediaSetsDatabaseUtil.cacheMediaSets(
+                    mDatabase, c, mCategoryId, mAuthority, mimeTypes);
+            // Assert successful insertion
+            assertWithMessage("MediaSet metadata insertion failed for set " + setCount)
+                    .that(insertResult)
+                    .isAtLeast(/* expected min row id */ 0);
+        }
+
+        Bundle extras = new Bundle();
+        extras.putString(MediaSetsQuery.KEY_PARENT_CATEGORY_AUTHORITY, mAuthority);
+        extras.putString(MediaSetsQuery.KEY_PARENT_CATEGORY_ID, mCategoryId);
+        extras.putStringArrayList(MediaSetsQuery.KEY_MIME_TYPES, new ArrayList<String>(mimeTypes));
+        extras.putInt(MediaSetsQuery.KEY_PAGE_SIZE, Integer.MAX_VALUE);
+        extras.putLong(MediaSetsQuery.KEY_PICKER_ID, Long.MIN_VALUE);
+        MediaSetsQuery query = new MediaSetsQuery(extras);
+
+        Cursor cursor = MediaSetsDatabaseUtil.getMediaSetsForCategory(mDatabase, query);
+        assertNotNull(cursor);
+        assertEquals(totalMediaSetsCount, cursor.getCount());
+        assertCursorItems(cursor, 0, totalMediaSetsCount);
+
+        Bundle cursorExtras = cursor.getExtras();
+        long nextPageKey = cursorExtras.getLong(
+                PickerSQLConstants.MediaResponseExtras.NEXT_PAGE_ID.getKey(), -1);
+        long prevPageKey = cursorExtras.getLong(
+                PickerSQLConstants.MediaResponseExtras.PREV_PAGE_ID.getKey(), -1);
+        assertEquals("No next page key for unlimited page size", -1L, nextPageKey);
+        assertEquals("No prev page key for first page query", -1L, prevPageKey);
+    }
+
+    @Test
     public void testGetMediaSetsForCategory_VerifyNextPageKeyWithGreaterOrEqualWhereClause() {
         final int totalMediaSetsCount = 3;
         final int pageSize = 1;
@@ -464,6 +507,116 @@ public class MediaSetsDatabaseUtilsTest {
                     PickerSQLConstants.MediaSetsTableColumns.COVER_ID.getColumnName()));
             assertEquals(expectedCoverId, actualCoverId);
             cursor.moveToNext();
+        }
+    }
+
+    @Test
+    public void testGetMediaSetIdAndMimeTypesWithNullAndEmptyMimeTypes()
+            throws RequestObsoleteException {
+        // Insert row 1: with null mimeTypes
+        try (Cursor cursor1 = getCursorForMediaSetInsertionTest(
+                mMediaSetId + "_null", mDisplayName, mCoverId)) {
+            List<String> nullMimeTypes = null;
+            long mediaSetsInserted1 = MediaSetsDatabaseUtil.cacheMediaSets(
+                    mDatabase, cursor1, mCategoryId, mAuthority, nullMimeTypes);
+            assertWithMessage("First media set insertion failed")
+                    .that(mediaSetsInserted1).isEqualTo(1);
+        }
+
+        // Insert row 2: with empty mimeTypes
+        try (Cursor cursor2 = getCursorForMediaSetInsertionTest(
+                mMediaSetId + "_empty", mDisplayName, mCoverId)) {
+            List<String> emptyMimeTypes = new ArrayList<>();
+            long mediaSetsInserted2 = MediaSetsDatabaseUtil.cacheMediaSets(
+                    mDatabase, cursor2, mCategoryId, mAuthority, emptyMimeTypes);
+            assertWithMessage("Second media set insertion failed")
+                    .that(mediaSetsInserted2).isEqualTo(1);
+        }
+
+        // Query 1: with null mimeTypes list
+        {
+            Bundle extras = new Bundle();
+            extras.putString(MediaSetsQuery.KEY_PARENT_CATEGORY_AUTHORITY, mAuthority);
+            extras.putString(MediaSetsQuery.KEY_PARENT_CATEGORY_ID, mCategoryId);
+            extras.putStringArrayList(MediaSetsQuery.KEY_MIME_TYPES, null);
+            MediaSetsQuery requestParams = new MediaSetsQuery(extras);
+
+            try (Cursor fetchMediaSetCursor = MediaSetsDatabaseUtil.getMediaSetsForCategory(
+                    mDatabase, requestParams)) {
+                assertWithMessage("Expected two media sets to be fetched")
+                        .that(fetchMediaSetCursor.getCount()).isEqualTo(2);
+
+                // Row 1 (null mimeTypes)
+                assertWithMessage("Failed to move cursor to first row")
+                        .that(fetchMediaSetCursor.moveToFirst()).isTrue();
+                long mediaSetPickerId1 = fetchMediaSetCursor.getLong(
+                        fetchMediaSetCursor.getColumnIndexOrThrow(
+                                PickerSQLConstants.MediaSetsTableColumns.PICKER_ID
+                                        .getColumnName()));
+                Pair<String, String[]> retrievedData1 = MediaSetsDatabaseUtil
+                        .getMediaSetIdAndMimeType(mDatabase, mediaSetPickerId1);
+                assertWithMessage("Incorrect media set ID for row 1")
+                        .that(retrievedData1.first).isEqualTo(mMediaSetId + "_null");
+                assertWithMessage("Expected null MIME types filter for row 1")
+                        .that(retrievedData1.second).isNull();
+
+                // Row 2 (empty mimeTypes)
+                assertWithMessage("Failed to move cursor to next row")
+                        .that(fetchMediaSetCursor.moveToNext()).isTrue();
+                long mediaSetPickerId2 = fetchMediaSetCursor.getLong(
+                        fetchMediaSetCursor.getColumnIndexOrThrow(
+                                PickerSQLConstants.MediaSetsTableColumns.PICKER_ID
+                                        .getColumnName()));
+                Pair<String, String[]> retrievedData2 = MediaSetsDatabaseUtil
+                        .getMediaSetIdAndMimeType(mDatabase, mediaSetPickerId2);
+                assertWithMessage("Incorrect media set ID for row 2")
+                        .that(retrievedData2.first).isEqualTo(mMediaSetId + "_empty");
+                assertWithMessage("Expected null MIME types filter for row 2")
+                        .that(retrievedData2.second).isNull();
+            }
+        }
+
+        // Query 2: with empty mimeTypes list
+        {
+            Bundle extras = new Bundle();
+            extras.putString(MediaSetsQuery.KEY_PARENT_CATEGORY_AUTHORITY, mAuthority);
+            extras.putString(MediaSetsQuery.KEY_PARENT_CATEGORY_ID, mCategoryId);
+            extras.putStringArrayList(MediaSetsQuery.KEY_MIME_TYPES, new ArrayList<>());
+            MediaSetsQuery requestParams = new MediaSetsQuery(extras);
+
+            try (Cursor fetchMediaSetCursor = MediaSetsDatabaseUtil.getMediaSetsForCategory(
+                    mDatabase, requestParams)) {
+                assertWithMessage("Expected two media sets to be fetched")
+                        .that(fetchMediaSetCursor.getCount()).isEqualTo(2);
+
+                // Row 1 (null mimeTypes)
+                assertWithMessage("Failed to move cursor to first row")
+                        .that(fetchMediaSetCursor.moveToFirst()).isTrue();
+                long mediaSetPickerId1 = fetchMediaSetCursor.getLong(
+                        fetchMediaSetCursor.getColumnIndexOrThrow(
+                                PickerSQLConstants.MediaSetsTableColumns.PICKER_ID
+                                        .getColumnName()));
+                Pair<String, String[]> retrievedData1 = MediaSetsDatabaseUtil
+                        .getMediaSetIdAndMimeType(mDatabase, mediaSetPickerId1);
+                assertWithMessage("Incorrect media set ID for row 1")
+                        .that(retrievedData1.first).isEqualTo(mMediaSetId + "_null");
+                assertWithMessage("Expected null MIME types filter for row 1")
+                        .that(retrievedData1.second).isNull();
+
+                // Row 2 (empty mimeTypes)
+                assertWithMessage("Failed to move cursor to next row")
+                        .that(fetchMediaSetCursor.moveToNext()).isTrue();
+                long mediaSetPickerId2 = fetchMediaSetCursor.getLong(
+                        fetchMediaSetCursor.getColumnIndexOrThrow(
+                                PickerSQLConstants.MediaSetsTableColumns.PICKER_ID
+                                        .getColumnName()));
+                Pair<String, String[]> retrievedData2 = MediaSetsDatabaseUtil
+                        .getMediaSetIdAndMimeType(mDatabase, mediaSetPickerId2);
+                assertWithMessage("Incorrect media set ID for row 2")
+                        .that(retrievedData2.first).isEqualTo(mMediaSetId + "_empty");
+                assertWithMessage("Expected null MIME types filter for row 2")
+                        .that(retrievedData2.second).isNull();
+            }
         }
     }
 }

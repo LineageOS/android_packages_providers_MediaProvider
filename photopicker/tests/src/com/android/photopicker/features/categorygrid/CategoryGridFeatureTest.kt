@@ -27,7 +27,6 @@ import android.os.Build
 import android.os.UserManager
 import android.platform.test.annotations.DisableFlags
 import android.platform.test.annotations.EnableFlags
-import android.platform.test.annotations.RequiresFlagsEnabled
 import android.platform.test.flag.junit.CheckFlagsRule
 import android.platform.test.flag.junit.DeviceFlagsValueProvider
 import android.platform.test.flag.junit.SetFlagsRule
@@ -42,7 +41,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -102,6 +100,7 @@ import com.android.photopicker.extensions.navigateToMediaSetContentGrid
 import com.android.photopicker.features.PhotopickerFeatureBaseTest
 import com.android.photopicker.features.categorygrid.categoryIcon.IconGrid
 import com.android.photopicker.features.categorygrid.data.CategoryDataService
+import com.android.photopicker.features.categorygrid.data.TestCategoryDataServiceImpl
 import com.android.photopicker.inject.PhotopickerTestModule
 import com.android.photopicker.tests.HiltTestActivity
 import com.android.photopicker.util.test.MockContentProviderWrapper
@@ -133,7 +132,6 @@ import org.junit.Test
 import org.mockito.Mock
 import org.mockito.Mockito.any
 import org.mockito.MockitoAnnotations
-import src.com.android.photopicker.features.categorygrid.data.TestCategoryDataServiceImpl
 
 @UninstallModules(
     ActivityModule::class,
@@ -224,8 +222,7 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
-    fun testCategoryGridIsEnabledWhenSearchFlagOn() {
+    fun testCategoryGridIsEnabled() {
         assertWithMessage("CategoryGridFeature is not enabled for TEST_ACTION")
             .that(
                 CategoryGridFeature.Registration.isEnabled(
@@ -275,58 +272,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
-    fun testCategoryGridIsDisabledWhenSearchFlagOff() {
-        assertWithMessage("CategoryGridFeature is enabled for TEST_ACTION")
-            .that(
-                CategoryGridFeature.Registration.isEnabled(
-                    TestPhotopickerConfiguration.build {
-                        action("TEST_ACTION")
-                        intent(Intent("TEST_ACTION"))
-                    }
-                )
-            )
-            .isEqualTo(false)
-
-        assertWithMessage("CategoryGridFeature is enabled")
-            .that(
-                CategoryGridFeature.Registration.isEnabled(
-                    TestPhotopickerConfiguration.build {
-                        action(MediaStore.ACTION_PICK_IMAGES)
-                        intent(Intent(MediaStore.ACTION_PICK_IMAGES))
-                    }
-                )
-            )
-            .isEqualTo(false)
-
-        assertWithMessage("CategoryGridFeature is enabled")
-            .that(
-                CategoryGridFeature.Registration.isEnabled(
-                    TestPhotopickerConfiguration.build {
-                        action(Intent.ACTION_GET_CONTENT)
-                        intent(Intent(Intent.ACTION_GET_CONTENT))
-                    }
-                )
-            )
-            .isEqualTo(false)
-
-        assertWithMessage("AlbumGridFeature is enabled")
-            .that(
-                CategoryGridFeature.Registration.isEnabled(
-                    TestPhotopickerConfiguration.build {
-                        action(MediaStore.ACTION_USER_SELECT_IMAGES_FOR_APP)
-                        intent(Intent(MediaStore.ACTION_USER_SELECT_IMAGES_FOR_APP))
-                        callingPackage("com.example.test")
-                        callingPackageUid(1234)
-                        callingPackageLabel("test_app")
-                    }
-                )
-            )
-            .isEqualTo(false)
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testNavigateCategoryGridAndAlbumsAreVisible() =
         testScope.runTest {
             composeTestRule.setContent {
@@ -343,9 +288,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -361,7 +306,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testConsistentCategoryFocus() =
         testScope.runTest {
             val dataList =
@@ -403,9 +347,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             composeTestRule.waitForIdle()
 
@@ -431,9 +375,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -465,7 +409,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testIconGridHasBadgeThenBadgeIsDisplayed() =
         testScope.runTest {
             composeTestRule.setContent {
@@ -485,7 +428,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testIconGridHasNullBadgeThenBadgeIsNotDisplayed() =
         testScope.runTest {
             composeTestRule.setContent {
@@ -505,7 +447,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testAlbumsCanBeSelected() =
         testScope.runTest {
             composeTestRule.setContent {
@@ -522,9 +463,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -550,7 +491,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testSwipeLeftToNavigateToPhotoGrid() =
         testScope.runTest {
             composeTestRule.setContent {
@@ -566,9 +506,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -586,7 +526,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testAlbumMediaShowsEmptyStateWhenEmpty() {
 
         val dataService = dataService as? TestDataServiceImpl
@@ -614,9 +553,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -681,9 +620,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -716,7 +655,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testEmptyStateContentForFavorites() {
 
         val testDataService = dataService as? TestDataServiceImpl
@@ -763,9 +701,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -800,7 +738,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testEmptyStateContentForVideos() {
 
         val testDataService = dataService as? TestDataServiceImpl
@@ -847,9 +784,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -879,7 +816,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testEmptyStateContentForCamera() {
         val testDataService = dataService as? TestDataServiceImpl
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
@@ -925,9 +861,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -957,7 +893,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testMediaSetCanBeSelected() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
@@ -1009,9 +944,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -1042,7 +977,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testEmptyStateContentForMediaSet() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
@@ -1096,9 +1030,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -1133,7 +1067,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testSpinnerForMediaSetContent() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
@@ -1189,9 +1122,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -1238,7 +1171,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testSpinnerForEmptyMediaSetContent() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
@@ -1293,9 +1225,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -1335,7 +1267,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testTimeOutForContentForMediaSet() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
@@ -1390,9 +1321,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -1432,7 +1363,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testEmptyStateContentForPeoplePetsCategory() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
@@ -1474,9 +1404,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -1512,7 +1442,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testEmptyStateContentForOtherCategory() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
@@ -1554,9 +1483,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -1584,7 +1513,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testAlbumMediaGridDragSelect() =
         testScope.runTest {
             val videosAlbum =
@@ -1692,7 +1620,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
     )
-    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testAlbumMediaGridDragSelectSkipsDisabledItems() =
         testScope.runTest {
             val maxFileSize = SIZE_100KB
@@ -1824,7 +1751,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         }
 
     @Test
-    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testMediaSetGridDragSelect() =
         testScope.runTest {
             val testMediaSet =
@@ -1920,7 +1846,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
     )
-    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testMediaSetGridDragSelectSkipsDisabledItems() =
         testScope.runTest {
             val maxFileSize = SIZE_100KB
@@ -2127,7 +2052,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testSwipeLeftToNavigateToPhotoGridInRtl() =
         testScope.runTest {
             composeTestRule.setContent {
@@ -2145,9 +2069,9 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
             // Navigate on the UI thread (similar to a click handler)
             composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
 
-            assertWithMessage("Expected route to be category albumgrid")
+            assertWithMessage("Expected route to be categorygrid")
                 .that(navController.currentBackStackEntry?.destination?.route)
-                .isEqualTo(PhotopickerDestinations.ALBUM_GRID.route)
+                .isEqualTo(PhotopickerDestinations.CATEGORY_GRID.route)
 
             advanceTimeBy(100)
             composeTestRule.waitForIdle()
@@ -2168,7 +2092,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     @EnableFlags(
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_USAGE,
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
     )
     fun testMediaSetContentGrid_withDefaultAspectRatio_displaysSquareThumbnail() =
         testScope.runTest {
@@ -2223,7 +2146,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     @EnableFlags(
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_USAGE,
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
     )
     fun testMediaSetContentGrid_withPortraitAspectRatio_displaysPortraitThumbnail() =
         testScope.runTest {
@@ -2289,7 +2211,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_USAGE,
     )
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testMediaSetContentGrid_withUiCustomizationParams_isIgnoredIfFlagDisabled() =
         testScope.runTest {
             val uiParams =
@@ -2353,7 +2274,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     @EnableFlags(
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_USAGE,
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
     )
     fun testAlbumMediaGrid_withDefaultAspectRatio_displaysSquareThumbnail() =
         testScope.runTest {
@@ -2408,7 +2328,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     @EnableFlags(
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_USAGE,
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
     )
     fun testAlbumMediaGrid_withPortraitAspectRatio_displaysPortraitThumbnail() =
         testScope.runTest {
@@ -2474,7 +2393,6 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_UI_CUSTOMIZATION_PARAMS_USAGE,
     )
-    @EnableFlags(Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH)
     fun testAlbumMediaGrid_withUiCustomizationParams_isIgnoredIfFlagDisabled() =
         testScope.runTest {
             val uiParams =
@@ -2538,9 +2456,121 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     @EnableFlags(
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
+        Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS,
     )
-    fun testMediaSetContentGridItemWithDisabledReasonCannotBeSelected() {
+    fun testMediaSetContentGridItemWithDisabledReasonCannotBeSelected_withFollowUps() {
+        val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
+        checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
+
+        val testCategoryDisplayName = "People & Pets"
+        val testMediaSetName = "mediaset"
+        val maxFileSize = SIZE_100KB
+        val selectionParams =
+            PhotoPickerSelectionParams.Builder().setMaxMediaItemSizeInBytes(maxFileSize).build()
+        val mediaWithDisabledReason =
+            createImage(
+                mediaId = "1",
+                pickerId = 1L,
+                selectionParams = selectionParams,
+                sizeInBytes = 2 * maxFileSize,
+            )
+
+        testCategoryDataService.mediaSetContentList = listOf(mediaWithDisabledReason)
+        testCategoryDataService.mediaSetList =
+            listOf(
+                Group.MediaSet(
+                    id = testMediaSetName,
+                    pickerId = 1234L,
+                    authority = "a",
+                    displayName = testMediaSetName,
+                    icon = GlideIcon(Uri.parse(""), MediaSource.LOCAL),
+                    badge = null,
+                    parentCategoryType = CategoryType.PEOPLE_AND_PETS.key,
+                )
+            )
+
+        testCategoryDataService.categoryAlbumList =
+            listOf(
+                Group.Category(
+                    id = testCategoryDisplayName,
+                    pickerId = 1234L,
+                    authority = "a",
+                    displayName = testCategoryDisplayName,
+                    categoryType = CategoryType.PEOPLE_AND_PETS,
+                    icons = emptyList(),
+                    isLeafCategory = true,
+                    badge = null,
+                )
+            )
+
+        testScope.runTest {
+            val intent =
+                Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_SELECTION_PARAMS, selectionParams)
+                }
+            configurationManager.get().setIntent(intent)
+            configurationManager.get().setCaller("com.android.test", 123, TEST_APP_LABEL)
+
+            composeTestRule.setContent {
+                callPhotopickerApp(
+                    featureManager = featureManager,
+                    selection = selection,
+                    events = events,
+                )
+            }
+
+            advanceTimeBy(100)
+
+            // Navigate on the UI thread (similar to a click handler)
+            composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
+
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            composeTestRule.onNode(hasText(testCategoryDisplayName)).performClick()
+
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNode(hasText(testMediaSetName)).performClick()
+
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            composeTestRule
+                .onAllNodes(hasContentDescription(value = "taken on", substring = true))
+                .onFirst()
+                .performClick()
+
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Ensure the click handler did NOT update the selection.
+            assertWithMessage("Expected selection to be empty as item has disabled reason.")
+                .that(selection.snapshot().size)
+                .isEqualTo(0)
+
+            val resources = getTestableContext().resources
+            val expectedMessage =
+                resources.getString(
+                    R.string.photopicker_selection_max_media_item_size_error_kb_with_app_icon,
+                    maxFileSize / 1024,
+                )
+
+            assertSnackbarIsShown(expectedMessage, composeTestRule)
+        }
+    }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+    )
+    @DisableFlags(Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS)
+    fun testMediaSetContentGridItemWithDisabledReasonCannotBeSelected_withoutFollowUps() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
 
@@ -2651,9 +2681,143 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     @EnableFlags(
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
+        Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS,
     )
-    fun testMediaSetContentGridItemCannotBeSelectedWhenBatchSizeLimitIsExceeded() {
+    fun testMediaSetContentGridItemCannotBeSelectedWhenBatchSizeLimitIsExceeded_withFollowUps() {
+        val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
+        checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
+
+        val testCategoryDisplayName = "People & Pets"
+        val testMediaSetName = "mediaset"
+
+        val maxBatchSizeLimit = 2 * SIZE_100KB
+        val selectionParams =
+            PhotoPickerSelectionParams.Builder()
+                .setMaxSelectionBatchSizeInBytes(maxBatchSizeLimit)
+                .build()
+
+        val item1 = createImage(mediaId = "1", pickerId = 1L, selectionParams = selectionParams)
+        val item2 =
+            createImage(
+                mediaId = "2",
+                pickerId = 2L,
+                selectionParams = selectionParams,
+                sizeInBytes = SIZE_100KB + 1,
+            )
+
+        testCategoryDataService.mediaSetContentList = listOf(item1, item2)
+        testCategoryDataService.mediaSetList =
+            listOf(
+                Group.MediaSet(
+                    id = testMediaSetName,
+                    pickerId = 1234L,
+                    authority = "a",
+                    displayName = testMediaSetName,
+                    icon = GlideIcon(Uri.parse(""), MediaSource.LOCAL),
+                    badge = null,
+                    parentCategoryType = CategoryType.PEOPLE_AND_PETS.key,
+                )
+            )
+
+        testCategoryDataService.categoryAlbumList =
+            listOf(
+                Group.Category(
+                    id = testCategoryDisplayName,
+                    pickerId = 1234L,
+                    authority = "a",
+                    displayName = testCategoryDisplayName,
+                    categoryType = CategoryType.PEOPLE_AND_PETS,
+                    icons = emptyList(),
+                    isLeafCategory = true,
+                    badge = null,
+                )
+            )
+
+        testScope.runTest {
+            val intent =
+                Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_SELECTION_PARAMS, selectionParams)
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 10)
+                }
+            configurationManager.get().setIntent(intent)
+            configurationManager.get().setCaller("com.android.test", 123, TEST_APP_LABEL)
+
+            composeTestRule.setContent {
+                callPhotopickerApp(
+                    featureManager = featureManager,
+                    selection = selection,
+                    events = events,
+                )
+            }
+
+            advanceTimeBy(100)
+
+            // Navigate on the UI thread (similar to a click handler)
+            composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
+
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            composeTestRule.onNode(hasText(testCategoryDisplayName)).performClick()
+
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNode(hasText(testMediaSetName)).performClick()
+
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            val mediaItems =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        value = MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            // Select first item
+            mediaItems[0].performClick()
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            assertWithMessage("Selection should contain 1 item")
+                .that(selection.snapshot().size)
+                .isEqualTo(1)
+
+            // Select second item (should fail)
+            mediaItems[1].performClick()
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            // Ensure the click handler did NOT update the selection.
+            assertWithMessage(
+                    "Expected selection to still contain 1 item as second item exceeds batch limit."
+                )
+                .that(selection.snapshot().size)
+                .isEqualTo(1)
+
+            val resources = getTestableContext().resources
+            val expectedMessage =
+                resources.getString(
+                    R.string.photopicker_selection_max_selection_batch_size_error_kb_with_app_icon,
+                    maxBatchSizeLimit / 1024,
+                )
+
+            assertSnackbarIsShown(expectedMessage, composeTestRule)
+        }
+    }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+    )
+    @DisableFlags(Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS)
+    fun testMediaSetContentGridItemCannotBeSelectedWhenBatchSizeLimitIsExceeded_withoutFollowUps() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
 
@@ -2786,9 +2950,102 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
     @EnableFlags(
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
+        Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS,
     )
-    fun testAlbumMediaGridItemWithDisabledReasonCannotBeSelected() {
+    fun testAlbumMediaGridItemWithDisabledReasonCannotBeSelected_withFollowUps() {
+        val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
+        checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
+        val testDataService = dataService as? TestDataServiceImpl
+        checkNotNull(testDataService) { "Expected a TestDataServiceImpl" }
+
+        val maxFileSize = SIZE_100KB
+        val selectionParams =
+            PhotoPickerSelectionParams.Builder().setMaxMediaItemSizeInBytes(maxFileSize).build()
+        val mediaWithDisabledReason =
+            createImage(
+                mediaId = "1",
+                pickerId = 1L,
+                selectionParams = selectionParams,
+                sizeInBytes = 2 * maxFileSize,
+            )
+        val albumName = "Camera"
+
+        testDataService.albumMediaList = listOf(mediaWithDisabledReason)
+        testCategoryDataService.categoryAlbumList =
+            listOf(
+                Group.Album(
+                    id = "Camera",
+                    pickerId = 1234L,
+                    authority = "a",
+                    displayName = albumName,
+                    coverUri = Uri.parse(""),
+                    dateTakenMillisLong = 12345678L,
+                    coverMediaSource = MediaSource.LOCAL,
+                )
+            )
+
+        testScope.runTest {
+            val intent =
+                Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_SELECTION_PARAMS, selectionParams)
+                }
+            configurationManager.get().setIntent(intent)
+            configurationManager.get().setCaller("com.android.test", 123, TEST_APP_LABEL)
+
+            composeTestRule.setContent {
+                callPhotopickerApp(
+                    featureManager = featureManager,
+                    selection = selection,
+                    events = events,
+                )
+            }
+
+            advanceTimeBy(100)
+
+            // Navigate on the UI thread (similar to a click handler)
+            composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
+
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            composeTestRule.onNode(hasText(albumName)).performClick()
+
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            composeTestRule
+                .onAllNodes(hasContentDescription(value = "taken on", substring = true))
+                .onFirst()
+                .performClick()
+
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            // Ensure the click handler did NOT update the selection.
+            assertWithMessage("Expected selection to be empty as item has disabled reason.")
+                .that(selection.snapshot().size)
+                .isEqualTo(0)
+
+            val resources = getTestableContext().resources
+            val expectedMessage =
+                resources.getString(
+                    R.string.photopicker_selection_max_media_item_size_error_kb_with_app_icon,
+                    maxFileSize / 1024,
+                )
+
+            assertSnackbarIsShown(expectedMessage, composeTestRule)
+        }
+    }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+    )
+    @DisableFlags(Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS)
+    fun testAlbumMediaGridItemWithDisabledReasonCannotBeSelected_withoutFollowUps() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
         val testDataService = dataService as? TestDataServiceImpl
@@ -2878,11 +3135,11 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
 
     @Test
     @EnableFlags(
-        Flags.FLAG_ENABLE_PHOTOPICKER_SEARCH,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
         Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+        Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS,
     )
-    fun testAlbumMediaGridItemCannotBeSelectedWhenBatchSizeLimitIsExceeded() {
+    fun testAlbumMediaGridItemCannotBeSelectedWhenBatchSizeLimitIsExceeded_withFollowUps() {
         val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
         checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
         val testDataService = dataService as? TestDataServiceImpl
@@ -2925,6 +3182,123 @@ class CategoryGridFeatureTest : PhotopickerFeatureBaseTest() {
         val intent =
             Intent(MediaStore.ACTION_PICK_IMAGES).apply {
                 putExtra(MediaStore.EXTRA_PICK_IMAGES_SELECTION_PARAMS, selectionParams)
+                putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 10)
+            }
+        configurationManager.get().setIntent(intent)
+        configurationManager.get().setCaller("com.android.test", 123, TEST_APP_LABEL)
+
+        testScope.runTest {
+            composeTestRule.setContent {
+                callPhotopickerApp(
+                    featureManager = featureManager,
+                    selection = selection,
+                    events = events,
+                )
+            }
+
+            // Navigate on the UI thread (similar to a click handler)
+            composeTestRule.runOnUiThread({ navController.navigateToCategoryGrid() })
+
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            composeTestRule.onNode(hasText("Camera")).performClick()
+
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+            composeTestRule.waitForIdle()
+
+            val mediaItems =
+                composeTestRule.onAllNodes(
+                    hasContentDescription(
+                        value = MEDIA_ITEM_CONTENT_DESCRIPTION_SUBSTRING,
+                        substring = true,
+                    )
+                )
+
+            // Select first item
+            mediaItems[0].performClick()
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            assertWithMessage("Selection should contain 1 item")
+                .that(selection.snapshot().size)
+                .isEqualTo(1)
+
+            // Select second item (should fail)
+            mediaItems[1].performClick()
+            composeTestRule.waitForIdle()
+            advanceTimeBy(100)
+
+            // Ensure the click handler did NOT update the selection.
+            assertWithMessage(
+                    "Expected selection to still contain 1 item as second item exceeds batch limit."
+                )
+                .that(selection.snapshot().size)
+                .isEqualTo(1)
+
+            val resources = getTestableContext().resources
+            val expectedMessage =
+                resources.getString(
+                    R.string.photopicker_selection_max_selection_batch_size_error_kb_with_app_icon,
+                    maxBatchSizeLimit / 1024,
+                )
+
+            assertSnackbarIsShown(expectedMessage, composeTestRule)
+        }
+    }
+
+    @Test
+    @EnableFlags(
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_API,
+        Flags.FLAG_ENABLE_PHOTOPICKER_SELECTION_PARAMS_USAGE,
+    )
+    @DisableFlags(Flags.FLAG_ENABLE_SELECTION_PARAMS_FOLLOW_UPS)
+    fun testAlbumMediaGridItemCannotBeSelectedWhenBatchSizeLimitIsExceeded_withoutFollowUps() {
+        val testCategoryDataService = categoryDataService as? TestCategoryDataServiceImpl
+        checkNotNull(testCategoryDataService) { "Expected a TestCategoryDataServiceImpl" }
+        val testDataService = dataService as? TestDataServiceImpl
+        checkNotNull(testDataService) { "Expected a TestDataServiceImpl" }
+
+        val maxBatchSizeLimit = 2 * SIZE_100KB
+        val selectionParams =
+            PhotoPickerSelectionParams.Builder()
+                .setMaxSelectionBatchSizeInBytes(maxBatchSizeLimit)
+                .build()
+
+        val item1 =
+            createImage(
+                mediaId = "1",
+                pickerId = 1L,
+                selectionParams = selectionParams,
+                sizeInBytes = SIZE_100KB,
+            )
+        val item2 =
+            createImage(
+                mediaId = "2",
+                pickerId = 2L,
+                selectionParams = selectionParams,
+                sizeInBytes = SIZE_100KB + 1,
+            )
+        testDataService.albumMediaList = listOf(item1, item2)
+        testCategoryDataService.categoryAlbumList =
+            listOf(
+                Group.Album(
+                    id = "Camera",
+                    pickerId = 1234L,
+                    authority = "a",
+                    displayName = "Camera",
+                    coverUri = Uri.parse(""),
+                    dateTakenMillisLong = 12345678L,
+                    coverMediaSource = MediaSource.LOCAL,
+                )
+            )
+
+        val intent =
+            Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                putExtra(MediaStore.EXTRA_PICK_IMAGES_SELECTION_PARAMS, selectionParams)
+                putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 10)
             }
         configurationManager.get().setIntent(intent)
         configurationManager.get().setCaller("com.android.test", 123, TEST_APP_LABEL)

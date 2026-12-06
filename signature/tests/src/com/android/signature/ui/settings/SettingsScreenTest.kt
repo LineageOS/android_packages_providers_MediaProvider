@@ -18,17 +18,15 @@ package com.android.signature.ui.settings
 
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
-import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.android.signature.HiltTestActivity
@@ -36,12 +34,14 @@ import com.android.signature.R
 import com.android.signature.data.Signature
 import com.android.signature.data.SignatureDao
 import com.android.signature.data.SignatureRepository
+import com.android.signature.logging.SignatureEventLogger
 import com.android.signature.test.TestUtils
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -57,185 +57,197 @@ class SettingsScreenTest {
     val hiltRule = HiltAndroidRule(this)
 
     @get:Rule(order = 1)
-    val composeTestRule = createComposeRule()
+    val composeTestRule = createAndroidComposeRule<HiltTestActivity>()
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+    private val testDispatcher = StandardTestDispatcher()
 
     private val signatureDao: SignatureDao =
         Mockito.mock(SignatureDao::class.java).apply {
-            whenever(getAllSignatures()).thenReturn(flowOf(emptyList()))
+            whenever(getAllSignatureIds()).thenReturn(flowOf(emptyList()))
         }
 
-    private val repository: SignatureRepository = SignatureRepository(signatureDao)
+    private val eventLogger: SignatureEventLogger = Mockito.mock(SignatureEventLogger::class.java)
+    private val repository: SignatureRepository = SignatureRepository(signatureDao, eventLogger)
 
     @Before
     fun setup() {
         hiltRule.inject()
         TestUtils.wakeUpDevice()
-    }
-
-    private fun launchActivityAndSetContent(content: @androidx.compose.runtime.Composable () -> Unit) {
-        ActivityScenario.launch(HiltTestActivity::class.java).onActivity { activity ->
+        composeTestRule.activityRule.scenario.onActivity { activity ->
             activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity.setShowWhenLocked(true)
             activity.setTurnScreenOn(true)
-            activity.setContent(content = content)
         }
     }
 
     @Test
-    fun settingsScreen_emptyList_displaysPlaceholder() {
-        whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(emptyList()))
-        val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
-        val viewModel = SettingsViewModel(repository, eventLogger)
+    fun settingsScreen_emptyList_displaysPlaceholder() =
+        runTest(testDispatcher) {
+            whenever(signatureDao.getAllSignatureIds()).thenReturn(flowOf(emptyList()))
+            val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
+            val viewModel = SettingsViewModel(repository, eventLogger)
 
-        launchActivityAndSetContent {
-            SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            composeTestRule.setContent {
+                SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            }
+
+            composeTestRule.waitForIdle()
+            composeTestRule
+                .onNodeWithText(context.getString(R.string.no_signatures_saved))
+                .assertIsDisplayed()
         }
-
-        composeTestRule
-            .onNodeWithText(context.getString(R.string.no_signatures_saved))
-            .assertIsDisplayed()
-    }
 
     @Test
-    fun settingsScreen_populatedList_displaysSignatures() {
-        val signature1 = Signature(id = "1", type = Signature.TYPE_TYPED, textData = "Sig 1")
-        val signature2 = Signature(id = "2", type = Signature.TYPE_TYPED, textData = "Sig 2")
-        whenever(signatureDao.getAllSignatures()).thenReturn(
-            flowOf(listOf(signature1, signature2)),
-        )
-        val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
-        val viewModel = SettingsViewModel(repository, eventLogger)
+    fun settingsScreen_populatedList_displaysSignatures() =
+        runTest(testDispatcher) {
+            val signature1 = Signature(id = "1", type = Signature.TYPE_TYPED, textData = "Sig 1")
+            val signature2 = Signature(id = "2", type = Signature.TYPE_TYPED, textData = "Sig 2")
+            whenever(signatureDao.getAllSignatureIds()).thenReturn(
+                flowOf(listOf("1", "2")),
+            )
+            whenever(signatureDao.getSignatureById("1")).thenReturn(signature1)
+            whenever(signatureDao.getSignatureById("2")).thenReturn(signature2)
+            val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
+            val viewModel = SettingsViewModel(repository, eventLogger)
 
-        launchActivityAndSetContent {
-            SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            composeTestRule.setContent {
+                SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            }
+
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("Sig 1").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Sig 2").assertIsDisplayed()
         }
-
-        composeTestRule.onNodeWithText("Sig 1").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Sig 2").assertIsDisplayed()
-    }
 
     @Test
-    fun settingsScreen_drawnSignature_displaysImage() {
-        // Create dummy bitmap data
-        val bitmap = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)
-        val stream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-        val imageData = stream.toByteArray()
+    fun settingsScreen_drawnSignature_displaysImage() =
+        runTest(testDispatcher) {
+            // Create dummy bitmap data
+            val bitmap = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)
+            val stream = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            val imageData = stream.toByteArray()
 
-        val signature = Signature(id = "1", type = Signature.TYPE_DRAWN, imageData = imageData)
-        whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(listOf(signature)))
-        val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
-        val viewModel = SettingsViewModel(repository, eventLogger)
+            val signature = Signature(id = "1", type = Signature.TYPE_DRAWN, imageData = imageData)
+            whenever(signatureDao.getAllSignatureIds()).thenReturn(flowOf(listOf("1")))
+            whenever(signatureDao.getSignatureById("1")).thenReturn(signature)
+            val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
+            val viewModel = SettingsViewModel(repository, eventLogger)
 
-        launchActivityAndSetContent {
-            SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            composeTestRule.setContent {
+                SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            }
+
+            composeTestRule.waitForIdle()
+            // Verify image content description is displayed
+            composeTestRule
+                .onNodeWithContentDescription(
+                    context.getString(R.string.drawn_signature_content_description),
+                ).assertIsDisplayed()
         }
-
-        // Verify image content description is displayed
-        composeTestRule
-            .onNodeWithContentDescription(
-                context.getString(R.string.drawn_signature_content_description),
-            ).assertIsDisplayed()
-    }
 
     @Test
-    fun settingsScreen_deleteSignature_showsDialog() {
-        val signature = Signature(id = "1", type = Signature.TYPE_TYPED, textData = "Sig 1")
-        whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(listOf(signature)))
-        val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
-        val viewModel = SettingsViewModel(repository, eventLogger)
+    fun settingsScreen_deleteSignature_showsDialog() =
+        runTest(testDispatcher) {
+            val signature = Signature(id = "1", type = Signature.TYPE_TYPED, textData = "Sig 1")
+            whenever(signatureDao.getAllSignatureIds()).thenReturn(flowOf(listOf("1")))
+            whenever(signatureDao.getSignatureById("1")).thenReturn(signature)
+            val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
+            val viewModel = SettingsViewModel(repository, eventLogger)
 
-        launchActivityAndSetContent {
-            SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            composeTestRule.setContent {
+                SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            }
+
+            composeTestRule.waitForIdle()
+            // Click delete icon
+            composeTestRule
+                .onNodeWithContentDescription(
+                    context.getString(R.string.delete_signature_content_description),
+                ).performClick()
+
+            // Verify dialog appears
+            composeTestRule
+                .onNodeWithText(context.getString(R.string.delete_signature_title))
+                .assertIsDisplayed()
+            composeTestRule
+                .onNodeWithText(context.getString(R.string.delete_signature_message))
+                .assertIsDisplayed()
         }
-
-        // Click delete icon
-        composeTestRule
-            .onNodeWithContentDescription(
-                context.getString(R.string.delete_signature_content_description),
-            ).performClick()
-
-        // Verify dialog appears
-        composeTestRule
-            .onNodeWithText(context.getString(R.string.delete_signature_title))
-            .assertIsDisplayed()
-        composeTestRule
-            .onNodeWithText(context.getString(R.string.delete_signature_message))
-            .assertIsDisplayed()
-    }
 
     @Test
-    fun settingsScreen_confirmDelete_deletesSignature() {
-        val signature = Signature(id = "1", type = Signature.TYPE_TYPED, textData = "Sig 1")
-        whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(listOf(signature)))
-        val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
-        val viewModel = SettingsViewModel(repository, eventLogger)
+    fun settingsScreen_confirmDelete_deletesSignature() =
+        runTest(testDispatcher) {
+            val signature = Signature(id = "1", type = Signature.TYPE_TYPED, textData = "Sig 1")
+            whenever(signatureDao.getAllSignatureIds()).thenReturn(flowOf(listOf("1")))
+            whenever(signatureDao.getSignatureById("1")).thenReturn(signature)
+            val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
+            val viewModel = SettingsViewModel(repository, eventLogger)
 
-        launchActivityAndSetContent {
-            SettingsScreen(viewModel = viewModel, onNavigateUp = {})
-        }
+            composeTestRule.setContent {
+                SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            }
 
-        // Click delete icon
-        composeTestRule
-            .onNodeWithContentDescription(
-                context.getString(R.string.delete_signature_content_description),
-            ).performClick()
+            composeTestRule.waitForIdle()
+            // Click delete icon
+            composeTestRule
+                .onNodeWithContentDescription(
+                    context.getString(R.string.delete_signature_content_description),
+                ).performClick()
 
-        // Click Delete in dialog
-        composeTestRule.onNodeWithText(context.getString(R.string.delete_action)).performClick()
+            // Click Delete in dialog
+            composeTestRule.onNodeWithText(context.getString(R.string.delete_action)).performClick()
 
-        // Verify delete called
-        runBlocking {
+            // Verify delete called
             verify(signatureDao).deleteSignature(signature)
-        }
 
-        // Verify dialog dismissed
-        composeTestRule
-            .onNodeWithText(context.getString(R.string.delete_signature_title))
-            .assertIsNotDisplayed()
-    }
+            // Verify dialog dismissed
+            composeTestRule
+                .onNodeWithText(context.getString(R.string.delete_signature_title))
+                .assertIsNotDisplayed()
+        }
 
     @Test
-    fun settingsScreen_dismissDelete_hidesDialog() {
-        val signature = Signature(id = "1", type = Signature.TYPE_TYPED, textData = "Sig 1")
-        whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(listOf(signature)))
-        val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
-        val viewModel = SettingsViewModel(repository, eventLogger)
+    fun settingsScreen_dismissDelete_hidesDialog() =
+        runTest(testDispatcher) {
+            val signature = Signature(id = "1", type = Signature.TYPE_TYPED, textData = "Sig 1")
+            whenever(signatureDao.getAllSignatureIds()).thenReturn(flowOf(listOf("1")))
+            whenever(signatureDao.getSignatureById("1")).thenReturn(signature)
+            val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
+            val viewModel = SettingsViewModel(repository, eventLogger)
 
-        launchActivityAndSetContent {
-            SettingsScreen(viewModel = viewModel, onNavigateUp = {})
-        }
+            composeTestRule.setContent {
+                SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            }
 
-        // Click delete icon
-        composeTestRule
-            .onNodeWithContentDescription(
-                context.getString(R.string.delete_signature_content_description),
-            ).performClick()
+            composeTestRule.waitForIdle()
+            // Click delete icon
+            composeTestRule
+                .onNodeWithContentDescription(
+                    context.getString(R.string.delete_signature_content_description),
+                ).performClick()
 
-        // Click Cancel in dialog
-        composeTestRule.onNodeWithText(context.getString(R.string.cancel_action)).performClick()
+            // Click Cancel in dialog
+            composeTestRule.onNodeWithText(context.getString(R.string.cancel_action)).performClick()
 
-        // Verify delete NOT called
-        runBlocking {
+            // Verify delete NOT called
             verify(signatureDao, Mockito.never()).deleteSignature(signature)
-        }
 
-        // Verify dialog dismissed
-        composeTestRule
-            .onNodeWithText(context.getString(R.string.delete_signature_title))
-            .assertIsNotDisplayed()
-    }
+            // Verify dialog dismissed
+            composeTestRule
+                .onNodeWithText(context.getString(R.string.delete_signature_title))
+                .assertIsNotDisplayed()
+        }
 
     @Test
     fun settingsScreen_backNavigation_triggersCallback() {
-        whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(emptyList()))
-        val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
+        whenever(signatureDao.getAllSignatureIds()).thenReturn(flowOf(emptyList()))
+        val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
         val viewModel = SettingsViewModel(repository, eventLogger)
         var backClicked = false
 
-        launchActivityAndSetContent {
+        composeTestRule.setContent {
             SettingsScreen(viewModel = viewModel, onNavigateUp = { backClicked = true })
         }
 
@@ -247,27 +259,50 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun settingsScreen_scrollableList() {
-        // Create enough signatures to overflow the screen
-        val signatures =
-            List(20) { i ->
-                Signature(id = "$i", type = Signature.TYPE_TYPED, textData = "Signature $i")
+    fun settingsScreen_scrollableList() =
+        runTest(testDispatcher) {
+            // Create enough signatures to overflow the screen
+            val signatures =
+                List(20) { i ->
+                    Signature(id = "$i", type = Signature.TYPE_TYPED, textData = "Signature $i")
+                }
+            whenever(signatureDao.getAllSignatureIds()).thenReturn(flowOf(signatures.map { it.id }))
+            signatures.forEach {
+                whenever(signatureDao.getSignatureById(it.id)).thenReturn(it)
             }
-        whenever(signatureDao.getAllSignatures()).thenReturn(flowOf(signatures))
-        val eventLogger = Mockito.mock(com.android.signature.logging.SignatureEventLogger::class.java)
-        val viewModel = SettingsViewModel(repository, eventLogger)
+            val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
+            val viewModel = SettingsViewModel(repository, eventLogger)
 
-        launchActivityAndSetContent {
-            SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            composeTestRule.setContent {
+                SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            }
+
+            composeTestRule.waitForIdle()
+            // Verify first item is displayed
+            composeTestRule.onNodeWithText("Signature 0").assertIsDisplayed()
+
+            // Scroll to the last item using the list's test tag
+            composeTestRule.onNodeWithTag("SettingsList").performScrollToNode(hasText("Signature 19"))
+
+            // Verify last item is displayed
+            composeTestRule.onNodeWithText("Signature 19").assertIsDisplayed()
         }
 
-        // Verify first item is displayed
-        composeTestRule.onNodeWithText("Signature 0").assertIsDisplayed()
+    @Test
+    fun settingsScreen_unknownSignature_displaysErrorIndicator() =
+        runTest(testDispatcher) {
+            val signature = Signature(id = "1", type = Signature.TYPE_UNKNOWN)
+            whenever(signatureDao.getAllSignatureIds()).thenReturn(flowOf(listOf("1")))
+            whenever(signatureDao.getSignatureById("1")).thenReturn(signature)
+            val eventLogger = Mockito.mock(SignatureEventLogger::class.java)
+            val viewModel = SettingsViewModel(repository, eventLogger)
 
-        // Scroll to the last item using the list's test tag
-        composeTestRule.onNodeWithTag("SettingsList").performScrollToNode(hasText("Signature 19"))
+            composeTestRule.setContent {
+                SettingsScreen(viewModel = viewModel, onNavigateUp = {})
+            }
 
-        // Verify last item is displayed
-        composeTestRule.onNodeWithText("Signature 19").assertIsDisplayed()
-    }
+            composeTestRule.waitForIdle()
+            // Verify the error text is displayed
+            composeTestRule.onNodeWithTag("Snackbar").assertIsDisplayed()
+        }
 }

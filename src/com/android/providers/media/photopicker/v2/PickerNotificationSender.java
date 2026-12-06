@@ -18,12 +18,14 @@ package com.android.providers.media.photopicker.v2;
 
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.ALBUM_PATH_SEGMENT;
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.AVAILABLE_PROVIDERS_PATH_SEGMENT;
+import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.CATEGORIES_PATH_SEGMENT;
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.MEDIA_PATH_SEGMENT;
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.MEDIA_SETS_PATH_SEGMENT;
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.MEDIA_SET_CONTENTS_PATH_SEGMENT;
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.PICKER_INTERNAL_PATH_SEGMENT;
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.PICKER_V2_PATH_SEGMENT;
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.SEARCH_RESULT_MEDIA_PATH_SEGMENT;
+import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.SELECTED_CLOUD_PROVIDER_PATH_SEGMENT;
 import static com.android.providers.media.photopicker.v2.PickerUriResolverV2.UPDATE_PATH_SEGMENT;
 
 import static java.util.Objects.requireNonNull;
@@ -32,10 +34,12 @@ import android.annotation.NonNull;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.net.Uri;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Log;
 
 import com.android.providers.media.photopicker.PickerSyncController;
+import com.android.providers.media.util.ForegroundThread;
 
 public class PickerNotificationSender {
     private static final String TAG = "PickerNotificationSender";
@@ -56,6 +60,12 @@ public class PickerNotificationSender {
             .appendPath(AVAILABLE_PROVIDERS_PATH_SEGMENT)
             .appendPath(UPDATE_PATH_SEGMENT)
             .build();
+
+    private static final Uri SELECTED_CLOUD_PROVIDER_UPDATE_URI =
+            AVAILABLE_PROVIDERS_UPDATE_URI
+                    .buildUpon()
+                    .appendPath(SELECTED_CLOUD_PROVIDER_PATH_SEGMENT)
+                    .build();
 
     private static final Uri MEDIA_UPDATE_URI = new Uri.Builder()
             .scheme(ContentResolver.SCHEME_CONTENT)
@@ -102,14 +112,61 @@ public class PickerNotificationSender {
             .appendPath(UPDATE_PATH_SEGMENT)
             .build();
 
+    private static final Uri CATEGORIES_UPDATE_URI = new Uri.Builder()
+            .scheme(ContentResolver.SCHEME_CONTENT)
+            .authority(MediaStore.AUTHORITY)
+            .appendPath(PICKER_INTERNAL_PATH_SEGMENT)
+            .appendPath(PICKER_V2_PATH_SEGMENT)
+            .appendPath(CATEGORIES_PATH_SEGMENT)
+            .appendPath(UPDATE_PATH_SEGMENT)
+            .build();
+
     /**
-     * Send media update notification to the registered {@link android.database.ContentObserver}-s.
+     * Send available providers update notification to the registered
+     * {@link android.database.ContentObserver}-s.
      * @param context The application context.
      */
     public static void notifyAvailableProvidersChange(@NonNull Context context) {
         Log.d(TAG, "Sending a notification for available providers update");
+        if (Looper.getMainLooper().isCurrentThread()) {
+            ForegroundThread.getExecutor().execute(() -> {
+                context.getContentResolver().notifyChange(
+                        AVAILABLE_PROVIDERS_UPDATE_URI, /* observer= */ null, NOTIFY_NO_DELAY);
+            });
+        } else {
+            context.getContentResolver().notifyChange(
+                    AVAILABLE_PROVIDERS_UPDATE_URI, /* observer= */ null, NOTIFY_NO_DELAY);
+        }
+    }
+
+    /**
+     * Send categories update notification to the registered
+     * {@link android.database.ContentObserver}-s.
+     * @param context The application context.
+     */
+    public static void notifyCategoriesChange(@NonNull Context context) {
+        Log.d(TAG, "Sending a notification for categories update");
         context.getContentResolver().notifyChange(
-                AVAILABLE_PROVIDERS_UPDATE_URI, /* observer= */ null, NOTIFY_NO_DELAY);
+                CATEGORIES_UPDATE_URI, /* observer= */ null);
+    }
+
+    /**
+     * Send selected cloud provider update notification to the registered
+     * {@link android.database.ContentObserver}-s.
+     * @param context The application context.
+     */
+    public static void notifySelectedCloudProviderChange(@NonNull Context context) {
+        Log.d(TAG, "Sending a notification for selected provider update");
+        if (Looper.getMainLooper().isCurrentThread()) {
+            ForegroundThread.getExecutor().execute(() -> {
+                context.getContentResolver().notifyChange(
+                        SELECTED_CLOUD_PROVIDER_UPDATE_URI, /* observer= */ null,
+                        NOTIFY_NO_DELAY);
+            });
+        } else {
+            context.getContentResolver().notifyChange(
+                    SELECTED_CLOUD_PROVIDER_UPDATE_URI, /* observer= */ null, NOTIFY_NO_DELAY);
+        }
     }
 
     /**

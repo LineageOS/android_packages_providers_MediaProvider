@@ -14,9 +14,8 @@
  * limitations under the License.
  */
 
-package src.com.android.photopicker.features.categorygrid.data
+package com.android.photopicker.features.categorygrid.data
 
-import android.os.CancellationSignal
 import androidx.paging.PagingSource
 import com.android.photopicker.data.model.Group
 import com.android.photopicker.data.model.GroupPageKey
@@ -25,7 +24,6 @@ import com.android.photopicker.data.model.MediaPageKey
 import com.android.photopicker.data.paging.FakeInMemoryCategoryPagingSource
 import com.android.photopicker.data.paging.FakeInMemoryMediaPagingSource
 import com.android.photopicker.data.paging.FakeInMemoryMediaSetPagingSource
-import com.android.photopicker.features.categorygrid.data.CategoryDataService
 
 class TestCategoryDataServiceImpl : CategoryDataService {
 
@@ -41,17 +39,13 @@ class TestCategoryDataServiceImpl : CategoryDataService {
     var mediaSetContentList: List<Media>? = null
     var mediaSetContentDelay: Long = 0L // In milliseconds
 
-    override fun getCategories(
-        parentCategory: Group.Category?,
-        cancellationSignal: CancellationSignal?,
-    ): PagingSource<GroupPageKey, Group> {
+    override fun getCategories(parentCategory: Group.Category?): PagingSource<GroupPageKey, Group> {
         return categoryAlbumList?.let { FakeInMemoryCategoryPagingSource(it) }
             ?: FakeInMemoryCategoryPagingSource(categoryAlbumSize)
     }
 
     override fun getMediaSets(
-        category: Group.Category,
-        cancellationSignal: CancellationSignal?,
+        category: Group.Category
     ): PagingSource<GroupPageKey, Group.MediaSet> {
         return mediaSetList?.let { FakeInMemoryMediaSetPagingSource(it) }
             ?: FakeInMemoryMediaSetPagingSource(mediaSetSize)
@@ -60,7 +54,6 @@ class TestCategoryDataServiceImpl : CategoryDataService {
     override fun getMediaSetContents(
         mediaSet: Group.MediaSet,
         regularPageSize: Int,
-        cancellationSignal: CancellationSignal?,
     ): PagingSource<MediaPageKey, Media> {
         return mediaSetContentList?.let {
             FakeInMemoryMediaPagingSource(it, mediaSetContentDelay, nextPageSize = regularPageSize)

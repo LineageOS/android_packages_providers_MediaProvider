@@ -17,7 +17,6 @@
 package com.android.photopicker.features.search.data
 
 import android.content.ContentResolver
-import android.os.CancellationSignal
 import android.util.Log
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
@@ -29,6 +28,7 @@ import com.android.photopicker.data.MediaProviderClient
 import com.android.photopicker.data.model.Media
 import com.android.photopicker.data.model.MediaPageKey
 import com.android.photopicker.data.model.Provider
+import com.android.photopicker.data.paging.CancellablePagingSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
@@ -45,11 +45,11 @@ class SearchResultsPagingSource(
     private val mediaProviderClient: MediaProviderClient,
     private val dispatcher: CoroutineDispatcher,
     private val configuration: PhotopickerConfiguration,
-    private val cancellationSignal: CancellationSignal?,
     private val events: Events,
     private val nextPageSize:
         Int, // The number of items per page after the first page or after first initial load
-) : PagingSource<MediaPageKey, Media>() {
+    private val userId: Int,
+) : CancellablePagingSource<MediaPageKey, Media>() {
     companion object {
         val TAG: String = "PickerSearchPagingSource"
     }
@@ -77,6 +77,7 @@ class SearchResultsPagingSource(
                             availableProviders,
                             configuration,
                             cancellationSignal,
+                            userId = userId,
                         )
 
                     if (searchResults is LoadResult.Page) {

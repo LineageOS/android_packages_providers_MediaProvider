@@ -22,6 +22,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.platform.test.annotations.DisableFlags
+import android.platform.test.annotations.EnableFlags
+import android.platform.test.flag.junit.SetFlagsRule
 import android.provider.MediaStore
 import android.view.SurfaceControlViewHost
 import androidx.compose.foundation.clickable
@@ -46,6 +49,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -100,6 +104,7 @@ import com.android.photopicker.extensions.toMediaGridItemFromMedia
 import com.android.photopicker.inject.PhotopickerTestModule
 import com.android.photopicker.util.test.MockContentProviderWrapper
 import com.android.photopicker.util.test.whenever
+import com.android.providers.media.flags.Flags
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import dagger.Module
@@ -122,8 +127,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
@@ -159,6 +164,7 @@ class MediaGridTest {
     @get:Rule(order = 0) var hiltRule = HiltAndroidRule(this)
     @get:Rule(order = 1) val composeTestRule = createComposeRule()
     @get:Rule(order = 2) val glideRule = GlideTestRule()
+    @get:Rule(order = 3) var setFlagsRule = SetFlagsRule()
 
     private val START_DESTINATION_TEXT = "Start Destination"
     private val PREVIEW_SCREEN_TEXT_PREFIX = "Preview Screen for "
@@ -173,7 +179,7 @@ class MediaGridTest {
     /* Setup dependencies for the UninstallModules for the test class. */
     @Module @InstallIn(SingletonComponent::class) class TestModule : PhotopickerTestModule()
 
-    val testDispatcher = StandardTestDispatcher()
+    val testDispatcher = UnconfinedTestDispatcher()
 
     /* Overrides for ActivityModule */
     val testScope: TestScope = TestScope(testDispatcher)
@@ -230,6 +236,7 @@ class MediaGridTest {
                                 mediaId = "$i",
                                 pickerId = i.toLong(),
                                 authority = "a",
+                                userId = 1,
                                 mediaSource = MediaSource.LOCAL,
                                 mediaUri =
                                     Uri.EMPTY.buildUpon()
@@ -278,6 +285,7 @@ class MediaGridTest {
                                 mediaId = "pinch_media_$i",
                                 pickerId = (i + 200).toLong(), // Unique pickerId
                                 authority = "pinch_authority",
+                                userId = 1,
                                 mediaSource = MediaSource.LOCAL,
                                 mediaUri =
                                     Uri.EMPTY.buildUpon()
@@ -628,6 +636,7 @@ class MediaGridTest {
                 mediaId = "1",
                 pickerId = 1,
                 authority = "a",
+                userId = 1,
                 mediaSource = MediaSource.LOCAL,
                 mediaUri =
                     Uri.EMPTY.buildUpon()
@@ -663,6 +672,7 @@ class MediaGridTest {
                 mediaId = "2",
                 pickerId = 2,
                 authority = "a",
+                userId = 1,
                 mediaSource = MediaSource.LOCAL,
                 mediaUri =
                     Uri.EMPTY.buildUpon()
@@ -1428,6 +1438,7 @@ class MediaGridTest {
 
     /** Ensures that touches are transferring for embedded when swipe up in collapsed mode */
     @Test
+    @DisableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     fun testTouchesAreTransferringToHostInEmbedded_CollapsedMode_SwipeUp() = runTest {
         val selection =
@@ -1469,6 +1480,7 @@ class MediaGridTest {
 
     /** Ensures that touches are transferring for embedded when swipe down in collapsed mode */
     @Test
+    @DisableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     fun testTouchesAreTransferringToHostInEmbedded_CollapsedMode_SwipeDown() = runTest {
         val selection =
@@ -1673,204 +1685,474 @@ class MediaGridTest {
     }
 
     @Test
-    fun testMediaGrid_pinchToZoom_zoomIn_reducesColumns() = runTest {
-        val config =
-            TestPhotopickerConfiguration.build {
+    fun testMediaGrid_pinchToZoom_zoomIn_reducesColumns() =
+        runTest(testDispatcher) {
+            val config = TestPhotopickerConfiguration.build {
                 action("TEST_ACTION")
                 intent(Intent("TEST_ACTION"))
             }
-        val initialColumns = 3
-        val minColumns = 2
+            val initialColumns = 3
+            val minColumns = 2
+            val selection =
+                SelectionImpl<Media>(
+                    scope = backgroundScope,
+                    configuration =
+                        provideTestConfigurationFlow(
+                            defaultConfiguration = config,
+                            scope = backgroundScope,
+                        ),
+                    preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
+                )
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalPhotopickerConfiguration provides config) {
+                    PhotopickerTheme(isDarkTheme = false, config = config) {
+                        pinchToZoomGrid(
+                            testItems = pinchToZoomTestData,
+                            selection = selection,
+                            initialColumns = initialColumns,
+                            minColumns = minColumns,
+                            maxColumns = initialColumns + 1, // ensure max is > initial
+                        )
+                    }
+                }
+            }
+            composeTestRule.waitForIdle() // Wait for recomposition.
+
+            // pinchToZoomTestData has a separator at index 0.
+            // Media items start from index 1 of pinchToZoomTestData.
+            // Item "pinch_media_1" (MediaGridItem index 1)
+            // Item "pinch_media_2" (MediaGridItem index 2)
+            // Item "pinch_media_3" (MediaGridItem index 3)
+            // Item "pinch_media_4" (MediaGridItem index 4)
+
+            // With 3 columns:
+            // Row 0 (Grid): Separator (spans 3 columns)
+            // Row 1 (Grid): pinch_media_1, pinch_media_2, pinch_media_3
+            // Row 2 (Grid): pinch_media_4, pinch_media_5, pinch_media_6
+            // So, pinch_media_1 and pinch_media_4 should be in different rows.
+            assertWithMessage(
+                    "Initially, item pinch_media_1 and pinch_media_4 should be in different rows"
+                )
+                .that(areItemsInSameRow("pinch_media_1", "pinch_media_4"))
+                .isFalse()
+            assertWithMessage(
+                    "Initially, item pinch_media_1 and pinch_media_2 should be in the same row"
+                )
+                .that(areItemsInSameRow("pinch_media_1", "pinch_media_2"))
+                .isTrue()
+
+            // Perform pinch-out (zoom in) gesture to reduce columns to minColumns (2)
+            val gridNode = composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG))
+            gridNode.performTouchInput {
+                val start0 = center + Offset(-50.dp.toPx(), 0f)
+                val end0 = center + Offset(-100.dp.toPx(), 0f)
+                val start1 = center + Offset(50.dp.toPx(), 0f)
+                val end1 = center + Offset(100.dp.toPx(), 0f)
+                down(pointerId = 0, position = start0)
+                down(pointerId = 1, position = start1)
+                advanceEventTime(150L)
+                moveTo(pointerId = 0, position = end0)
+                moveTo(pointerId = 1, position = end1)
+                advanceEventTime(150L)
+                up(pointerId = 0)
+                up(pointerId = 1)
+            }
+            composeTestRule.waitForIdle()
+
+            // With 2 columns:
+            // Row 0 (Grid): Separator (spans 2 columns)
+            // Row 1 (Grid): pinch_media_1, pinch_media_2
+            // Row 2 (Grid): pinch_media_3, pinch_media_4
+            // Row 3 (Grid): pinch_media_5, pinch_media_6
+            // Now, pinch_media_1 and pinch_media_3 should be in different rows.
+            // pinch_media_1 and pinch_media_2 should still be in the same row.
+            // pinch_media_2 and pinch_media_3 should be in different rows.
+
+            assertWithMessage(
+                    "After zoom in, item pinch_media_1 and pinch_media_3 should be in different rows"
+                )
+                .that(areItemsInSameRow("pinch_media_1", "pinch_media_3"))
+                .isFalse()
+            assertWithMessage(
+                    "After zoom in, item pinch_media_1 and pinch_media_2 should be in the same row"
+                )
+                .that(areItemsInSameRow("pinch_media_1", "pinch_media_2"))
+                .isTrue()
+            assertWithMessage(
+                    "After zoom in, item pinch_media_2 and pinch_media_3 should be in different rows"
+                )
+                .that(areItemsInSameRow("pinch_media_2", "pinch_media_3"))
+                .isFalse()
+        }
+
+    /** Ensures that touches are not transferring for embedded when swipe up in collapsed mode */
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun doesNotTransferTouch_onSwipeUp_whenEmbeddedCollapsedAndScrollEnabled() = runTest {
         val selection =
             SelectionImpl<Media>(
                 scope = backgroundScope,
-                configuration =
-                    provideTestConfigurationFlow(
-                        defaultConfiguration = config,
-                        scope = backgroundScope,
-                    ),
+                configuration = provideTestConfigurationFlow(scope = backgroundScope),
                 preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
             )
+        val photopickerConfiguration: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                embeddedCollapsedModeScrollingEnabled(true)
+            }
 
         composeTestRule.setContent {
-            CompositionLocalProvider(LocalPhotopickerConfiguration provides config) {
-                PhotopickerTheme(isDarkTheme = false, config = config) {
-                    pinchToZoomGrid(
-                        testItems = pinchToZoomTestData,
-                        selection = selection,
-                        initialColumns = initialColumns,
-                        minColumns = minColumns,
-                        maxColumns = initialColumns + 1, // ensure max is > initial
-                    )
+            CompositionLocalProvider(
+                LocalPhotopickerConfiguration provides photopickerConfiguration,
+                LocalEmbeddedState provides testEmbeddedStateWithHostInCollapsedState,
+            ) {
+                PhotopickerTheme(isDarkTheme = false, config = photopickerConfiguration) {
+                    grid(/* selection= */ selection, /* onItemClick= */ {})
                 }
             }
         }
-        advanceTimeBy(500) // Allow time for collectors
-        composeTestRule.waitForIdle() // Wait for recomposition.
 
-        // pinchToZoomTestData has a separator at index 0.
-        // Media items start from index 1 of pinchToZoomTestData.
-        // Item "pinch_media_1" (MediaGridItem index 1)
-        // Item "pinch_media_2" (MediaGridItem index 2)
-        // Item "pinch_media_3" (MediaGridItem index 3)
-        // Item "pinch_media_4" (MediaGridItem index 4)
+        val mediaGrid = composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG))
 
-        // With 3 columns:
-        // Row 0 (Grid): Separator (spans 3 columns)
-        // Row 1 (Grid): pinch_media_1, pinch_media_2, pinch_media_3
-        // Row 2 (Grid): pinch_media_4, pinch_media_5, pinch_media_6
-        // So, pinch_media_1 and pinch_media_4 should be in different rows.
-        assertWithMessage(
-                "Initially, item pinch_media_1 and pinch_media_4 should be in different rows"
-            )
-            .that(areItemsInSameRow("pinch_media_1", "pinch_media_4"))
-            .isFalse()
-        assertWithMessage(
-                "Initially, item pinch_media_1 and pinch_media_2 should be in the same row"
-            )
-            .that(areItemsInSameRow("pinch_media_1", "pinch_media_2"))
-            .isTrue()
-
-        // Perform pinch-out (zoom in) gesture to reduce columns to minColumns (2)
-        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG)).performTouchInput {
-            val start0 = center + Offset(-50f, 0f)
-            val end0 = center + Offset(-100f, 0f)
-            val start1 = center + Offset(50f, 0f)
-            val end1 = center + Offset(100f, 0f)
-            val duration = 300L
-
-            // First finger down
-            down(pointerId = 0, position = start0)
-            // Second finger down
-            down(pointerId = 1, position = start1)
-
-            // Move fingers over half the duration
-            // advanceEventTime is critical for gestures to be processed correctly.
-            advanceEventTime(duration / 2)
-            moveTo(pointerId = 0, position = end0)
-            moveTo(pointerId = 1, position = end1)
-
-            // Hold for the second half of the duration
-            advanceEventTime(duration / 2)
-
-            // Lift fingers
-            up(pointerId = 0)
-            up(pointerId = 1)
-        }
-        advanceTimeBy(1000) // Allow time for recomposition and animation
+        mediaGrid.performTouchInput { swipeUp() }
         composeTestRule.waitForIdle()
+        mediaGrid.assertIsDisplayed()
+        // Verify whether the method to transfer touch events is not invoked during testing
+        @Suppress("DEPRECATION")
+        verify(mockSurfaceControlViewHost, never()).transferTouchGestureToHost()
+    }
 
-        // With 2 columns:
-        // Row 0 (Grid): Separator (spans 2 columns)
-        // Row 1 (Grid): pinch_media_1, pinch_media_2
-        // Row 2 (Grid): pinch_media_3, pinch_media_4
-        // Row 3 (Grid): pinch_media_5, pinch_media_6
-        // Now, pinch_media_1 and pinch_media_3 should be in different rows.
-        // pinch_media_1 and pinch_media_2 should still be in the same row.
-        // pinch_media_2 and pinch_media_3 should be in different rows.
+    /** Ensures that touches are not transferring for embedded when swipe down in collapsed mode */
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun doesNotTransferTouch_onSwipeDown_whenEmbeddedCollapsedAndScrollEnabled() = runTest {
+        val selection =
+            SelectionImpl<Media>(
+                scope = backgroundScope,
+                configuration = provideTestConfigurationFlow(scope = backgroundScope),
+                preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
+            )
+        val photopickerConfiguration: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                embeddedCollapsedModeScrollingEnabled(true)
+            }
 
-        assertWithMessage(
-                "After zoom in, item pinch_media_1 and pinch_media_3 should be in different rows"
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalPhotopickerConfiguration provides photopickerConfiguration,
+                LocalEmbeddedState provides testEmbeddedStateWithHostInCollapsedState,
+            ) {
+                PhotopickerTheme(isDarkTheme = false, config = photopickerConfiguration) {
+                    grid(/* selection= */ selection, /* onItemClick= */ {})
+                }
+            }
+        }
+
+        val mediaGrid = composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG))
+
+        mediaGrid.performTouchInput { swipeDown() }
+        composeTestRule.waitForIdle()
+        mediaGrid.assertIsDisplayed()
+        // Verify whether the method to transfer touch events is not invoked during testing
+        @Suppress("DEPRECATION")
+        verify(mockSurfaceControlViewHost, never()).transferTouchGestureToHost()
+    }
+
+    /** Ensures that touches are transferring for embedded when swipe up in collapsed mode */
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun transfersTouchToHost_onSwipeUp_whenEmbeddedCollapsedAndScrollDisabled() = runTest {
+        val selection =
+            SelectionImpl<Media>(
+                scope = backgroundScope,
+                configuration = provideTestConfigurationFlow(scope = backgroundScope),
+                preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
             )
-            .that(areItemsInSameRow("pinch_media_1", "pinch_media_3"))
-            .isFalse()
-        assertWithMessage(
-                "After zoom in, item pinch_media_1 and pinch_media_2 should be in the same row"
+        val photopickerConfiguration: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                embeddedCollapsedModeScrollingEnabled(false)
+            }
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalPhotopickerConfiguration provides photopickerConfiguration,
+                LocalEmbeddedState provides testEmbeddedStateWithHostInCollapsedState,
+            ) {
+                PhotopickerTheme(isDarkTheme = false, config = photopickerConfiguration) {
+                    grid(/* selection= */ selection, /* onItemClick= */ {})
+                }
+            }
+        }
+
+        val mediaGrid = composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG))
+
+        mediaGrid.performTouchInput { swipeUp() }
+        composeTestRule.waitForIdle()
+        mediaGrid.assertIsDisplayed()
+        // Verify whether the method to transfer touch events is not invoked during testing
+        @Suppress("DEPRECATION")
+        verify(mockSurfaceControlViewHost, atLeast(1)).transferTouchGestureToHost()
+    }
+
+    /** Ensures that touches are transferring for embedded when swipe down in collapsed mode */
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun transfersTouchToHost_onSwipeDown_whenEmbeddedCollapsedAndScrollDisabled() = runTest {
+        val selection =
+            SelectionImpl<Media>(
+                scope = backgroundScope,
+                configuration = provideTestConfigurationFlow(scope = backgroundScope),
+                preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
             )
-            .that(areItemsInSameRow("pinch_media_1", "pinch_media_2"))
-            .isTrue()
-        assertWithMessage(
-                "After zoom in, item pinch_media_2 and pinch_media_3 should be in different rows"
-            )
-            .that(areItemsInSameRow("pinch_media_2", "pinch_media_3"))
-            .isFalse()
+        val photopickerConfiguration: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                embeddedCollapsedModeScrollingEnabled(false)
+            }
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalPhotopickerConfiguration provides photopickerConfiguration,
+                LocalEmbeddedState provides testEmbeddedStateWithHostInCollapsedState,
+            ) {
+                PhotopickerTheme(isDarkTheme = false, config = photopickerConfiguration) {
+                    grid(/* selection= */ selection, /* onItemClick= */ {})
+                }
+            }
+        }
+
+        val mediaGrid = composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG))
+
+        mediaGrid.performTouchInput { swipeDown() }
+        composeTestRule.waitForIdle()
+        mediaGrid.assertIsDisplayed()
+        // Verify whether the method to transfer touch events is not invoked during testing
+        @Suppress("DEPRECATION")
+        verify(mockSurfaceControlViewHost, atLeast(1)).transferTouchGestureToHost()
     }
 
     @Test
-    fun testMediaGrid_pinchToZoom_zoomOut_increasesColumns() = runTest {
-        val config =
-            TestPhotopickerConfiguration.build {
-                action("TEST_ACTION")
-                intent(Intent("TEST_ACTION"))
-            }
-        val initialColumns = 3
-        val maxColumns = 4
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun testGridScrollDisabled_whenEmbeddedCollapsed_andScrollDisabled() = runTest {
         val selection =
             SelectionImpl<Media>(
                 scope = backgroundScope,
-                configuration =
-                    provideTestConfigurationFlow(
-                        defaultConfiguration = config,
-                        scope = backgroundScope,
-                    ),
+                configuration = provideTestConfigurationFlow(scope = backgroundScope),
                 preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
             )
+        val photopickerConfiguration: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                embeddedCollapsedModeScrollingEnabled(false)
+            }
 
         composeTestRule.setContent {
-            CompositionLocalProvider(LocalPhotopickerConfiguration provides config) {
-                PhotopickerTheme(isDarkTheme = false, config = config) {
-                    pinchToZoomGrid(
-                        testItems = pinchToZoomTestData,
-                        selection = selection,
-                        initialColumns = initialColumns,
-                        minColumns = initialColumns - 1, // ensure min is < initial
-                        maxColumns = maxColumns,
-                    )
+            CompositionLocalProvider(
+                LocalPhotopickerConfiguration provides photopickerConfiguration,
+                LocalEmbeddedState provides testEmbeddedStateWithHostInCollapsedState,
+            ) {
+                PhotopickerTheme(isDarkTheme = false, config = photopickerConfiguration) {
+                    grid(/* selection= */ selection, /* onItemClick= */ {})
                 }
             }
         }
 
-        advanceTimeBy(500) // Allow time for recomposition and animation
         composeTestRule.waitForIdle()
-
-        // With 3 columns:
-        // Row 0 (Grid): Separator
-        // Row 1 (Grid): pinch_media_1, pinch_media_2, pinch_media_3
-        // Row 2 (Grid): pinch_media_4, pinch_media_5, pinch_media_6
-        // pinch_media_3 and pinch_media_4 are in different rows.
-        assertWithMessage(
-                "Initially, item pinch_media_3 and pinch_media_4 should be in different rows"
-            )
-            .that(areItemsInSameRow("pinch_media_3", "pinch_media_4"))
-            .isFalse()
-        assertWithMessage(
-                "Initially, items pinch_media_1, pinch_media_2, pinch_media_3 should be in the same row"
-            )
-            .that(
-                areItemsInSameRow("pinch_media_1", "pinch_media_2") &&
-                    areItemsInSameRow("pinch_media_2", "pinch_media_3")
-            )
-            .isTrue()
-
-        // Perform pinch-in (zoom out) gesture to increase columns to maxColumns (4)
-        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG)).performTouchInput {
-            pinch(
-                start0 = center + Offset(-100f, 0f), // Start points for two fingers
-                end0 = center + Offset(-50f, 0f), // End points after moving inwards
-                start1 = center + Offset(100f, 0f),
-                end1 = center + Offset(50f, 0f),
-                durationMillis = 300L,
-            )
-        }
-        advanceTimeBy(500) // Allow time for recomposition and animation
-        composeTestRule.waitForIdle()
-
-        // With 4 columns:
-        // Row 0 (Grid): Separator
-        // Row 1 (Grid): pinch_media_1, pinch_media_2, pinch_media_3, pinch_media_4
-        // Row 2 (Grid): pinch_media_5, pinch_media_6
-        // Now, pinch_media_3 and pinch_media_4 should be in the SAME row.
-        assertWithMessage(
-                "After zoom out, item pinch_media_3 and pinch_media_4 should be in the same row"
-            )
-            .that(areItemsInSameRow("pinch_media_3", "pinch_media_4"))
-            .isTrue()
-        assertWithMessage(
-                "After zoom out, item pinch_media_4 and pinch_media_5 should be in different rows"
-            )
-            .that(areItemsInSameRow("pinch_media_4", "pinch_media_5"))
-            .isFalse()
+        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG)).assertIsDisplayed()
+        composeTestRule
+            .onNode(hasTestTag(MEDIA_GRID_TEST_TAG) and hasScrollAction())
+            .assertDoesNotExist()
     }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun testGridScrollEnabled_whenEmbeddedCollapsed_andScrollEnabled() = runTest {
+        val selection =
+            SelectionImpl<Media>(
+                scope = backgroundScope,
+                configuration = provideTestConfigurationFlow(scope = backgroundScope),
+                preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
+            )
+        val photopickerConfiguration: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                embeddedCollapsedModeScrollingEnabled(true)
+            }
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalPhotopickerConfiguration provides photopickerConfiguration,
+                LocalEmbeddedState provides testEmbeddedStateWithHostInCollapsedState,
+            ) {
+                PhotopickerTheme(isDarkTheme = false, config = photopickerConfiguration) {
+                    grid(/* selection= */ selection, /* onItemClick= */ {})
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG)).assertIsDisplayed()
+        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG) and hasScrollAction()).assertExists()
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2_APIS, Flags.FLAG_ENABLE_EMBEDDED_PICKER_V2)
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun testGridScrollEnabled_whenEmbeddedExpanded() = runTest {
+        val selection =
+            SelectionImpl<Media>(
+                scope = backgroundScope,
+                configuration = provideTestConfigurationFlow(scope = backgroundScope),
+                preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
+            )
+        val photopickerConfiguration: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.EMBEDDED)
+                embeddedCollapsedModeScrollingEnabled(false)
+            }
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalPhotopickerConfiguration provides photopickerConfiguration,
+                LocalEmbeddedState provides testEmbeddedStateWithHostInExpandedState,
+            ) {
+                PhotopickerTheme(isDarkTheme = false, config = photopickerConfiguration) {
+                    grid(/* selection= */ selection, /* onItemClick= */ {})
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG)).assertIsDisplayed()
+        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG) and hasScrollAction()).assertExists()
+    }
+
+    @Test
+    fun testGridScrollEnabled_whenNotEmbedded() = runTest {
+        val selection =
+            SelectionImpl<Media>(
+                scope = backgroundScope,
+                configuration = provideTestConfigurationFlow(scope = backgroundScope),
+                preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
+            )
+        val photopickerConfiguration: PhotopickerConfiguration =
+            TestPhotopickerConfiguration.build {
+                runtimeEnv(PhotopickerRuntimeEnv.ACTIVITY)
+            }
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalPhotopickerConfiguration provides photopickerConfiguration,
+            ) {
+                PhotopickerTheme(isDarkTheme = false, config = photopickerConfiguration) {
+                    grid(/* selection= */ selection, /* onItemClick= */ {})
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG)).assertIsDisplayed()
+        composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG) and hasScrollAction()).assertExists()
+    }
+
+    @Test
+    fun testMediaGrid_pinchToZoom_zoomOut_increasesColumns() =
+        runTest(testDispatcher) {
+            val config = TestPhotopickerConfiguration.build {
+                action("TEST_ACTION")
+                intent(Intent("TEST_ACTION"))
+            }
+            val initialColumns = 3
+            val maxColumns = 4
+            val selection =
+                SelectionImpl<Media>(
+                    scope = backgroundScope,
+                    configuration =
+                        provideTestConfigurationFlow(
+                            defaultConfiguration = config,
+                            scope = backgroundScope,
+                        ),
+                    preSelectedMedia = TestDataServiceImpl().preSelectionMediaData,
+                )
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalPhotopickerConfiguration provides config) {
+                    PhotopickerTheme(isDarkTheme = false, config = config) {
+                        pinchToZoomGrid(
+                            testItems = pinchToZoomTestData,
+                            selection = selection,
+                            initialColumns = initialColumns,
+                            minColumns = initialColumns - 1, // ensure min is < initial
+                            maxColumns = maxColumns,
+                        )
+                    }
+                }
+            }
+
+            composeTestRule.waitForIdle()
+
+            // With 3 columns:
+            // Row 0 (Grid): Separator
+            // Row 1 (Grid): pinch_media_1, pinch_media_2, pinch_media_3
+            // Row 2 (Grid): pinch_media_4, pinch_media_5, pinch_media_6
+            // pinch_media_3 and pinch_media_4 are in different rows.
+            assertWithMessage(
+                    "Initially, item pinch_media_3 and pinch_media_4 should be in different rows"
+                )
+                .that(areItemsInSameRow("pinch_media_3", "pinch_media_4"))
+                .isFalse()
+            assertWithMessage(
+                    "Initially, items pinch_media_1, pinch_media_2, pinch_media_3 should be in the same row"
+                )
+                .that(
+                    areItemsInSameRow("pinch_media_1", "pinch_media_2") &&
+                        areItemsInSameRow("pinch_media_2", "pinch_media_3")
+                )
+                .isTrue()
+
+            // Perform pinch-in (zoom out) gesture to increase columns to maxColumns (4)
+            val gridNode = composeTestRule.onNode(hasTestTag(MEDIA_GRID_TEST_TAG))
+            gridNode.performTouchInput {
+                val start0 = center + Offset(-100.dp.toPx(), 0f)
+                val end0 = center + Offset(-50.dp.toPx(), 0f)
+                val start1 = center + Offset(100.dp.toPx(), 0f)
+                val end1 = center + Offset(50.dp.toPx(), 0f)
+                down(pointerId = 0, position = start0)
+                down(pointerId = 1, position = start1)
+                advanceEventTime(150L)
+                moveTo(pointerId = 0, position = end0)
+                moveTo(pointerId = 1, position = end1)
+                advanceEventTime(150L)
+                up(pointerId = 0)
+                up(pointerId = 1)
+            }
+            composeTestRule.waitForIdle()
+
+            // With 4 columns:
+            // Row 0 (Grid): Separator
+            // Row 1 (Grid): pinch_media_1, pinch_media_2, pinch_media_3, pinch_media_4
+            // Row 2 (Grid): pinch_media_5, pinch_media_6
+            // Now, pinch_media_3 and pinch_media_4 should be in the SAME row.
+            assertWithMessage(
+                    "After zoom out, item pinch_media_3 and pinch_media_4 should be in the same row"
+                )
+                .that(areItemsInSameRow("pinch_media_3", "pinch_media_4"))
+                .isTrue()
+            assertWithMessage(
+                    "After zoom out, item pinch_media_4 and pinch_media_5 should be in different rows"
+                )
+                .that(areItemsInSameRow("pinch_media_4", "pinch_media_5"))
+                .isFalse()
+        }
 
     private fun SemanticsNodeInteraction.getTop(): Float {
         return fetchSemanticsNode().boundsInRoot.top

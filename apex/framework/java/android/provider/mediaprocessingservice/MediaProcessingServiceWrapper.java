@@ -16,6 +16,7 @@
 
 package android.provider.mediaprocessingservice;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.os.RemoteException;
 import android.util.Log;
@@ -25,7 +26,6 @@ import com.android.providers.media.flags.Flags;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -34,8 +34,8 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * Wrapper defined to handle async calls to MediaProcessingService.
- * @hide
  */
+@Hide
 public final class MediaProcessingServiceWrapper {
 
     private static final String TAG = "MPServiceWrapper";
@@ -109,7 +109,7 @@ public final class MediaProcessingServiceWrapper {
      */
     public List<MediaProcessingResponse> processMedia(
             @NonNull List<MediaProcessingRequest> requests, int serviceTimeoutInSeconds)
-            throws ExecutionException, InterruptedException, TimeoutException {
+            throws Exception {
         if (!Flags.enableMediaProcessingService()) {
             throw new UnsupportedOperationException("MediaProcessingService is not enabled");
         }

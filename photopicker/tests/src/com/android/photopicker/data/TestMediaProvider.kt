@@ -59,6 +59,8 @@ val DEFAULT_PROVIDERS: List<Provider> =
         )
     )
 
+val USER_SELECTED_PROVIDER_AUTHORITY = "second_test_authority"
+
 val DEFAULT_COLLECTION_INFO: List<CollectionInfo> =
     listOf(
         CollectionInfo(
@@ -145,17 +147,22 @@ val DEFAULT_MEDIA_SETS: List<Group.MediaSet> =
 val DEFAULT_MEDIA_ITEM_WIDTH = "1920"
 val DEFAULT_MEDIA_ITEM_HEIGHT = "1080"
 
-fun createMediaImage(pickerId: Long, dateTakenMillisLong: Long = Long.MAX_VALUE): Media {
+fun createMediaImage(
+    pickerId: Long,
+    dateTakenMillisLong: Long = Long.MAX_VALUE,
+    mimeType: String = "image/*",
+): Media.Image {
     return Media.Image(
         mediaId = UUID.randomUUID().toString(),
         pickerId = pickerId,
         authority = "authority",
+        userId = 1,
         mediaSource = MediaSource.LOCAL,
         mediaUri = Uri.parse("content://media/picker/authority/media/$pickerId"),
         glideLoadableUri = Uri.parse("content://authority/media/$pickerId"),
         dateTakenMillisLong = dateTakenMillisLong,
         sizeInBytes = 10,
-        mimeType = "image/*",
+        mimeType = mimeType,
         standardMimeTypeExtension = 0,
         width = 512,
         height = 512,
@@ -171,6 +178,7 @@ fun createMediaVideo(
         mediaId = UUID.randomUUID().toString(),
         pickerId = pickerId,
         authority = "authority",
+        userId = 1,
         mediaSource = MediaSource.LOCAL,
         mediaUri = Uri.parse("content://media/picker/authority/media/$pickerId"),
         glideLoadableUri = Uri.parse("content://authority/media/$pickerId"),
@@ -223,6 +231,7 @@ fun createMediaSet(mediaSetId: String): Group.MediaSet {
 
 class TestMediaProvider(
     var providers: List<Provider> = DEFAULT_PROVIDERS,
+    var providerSelectedByUser: String = USER_SELECTED_PROVIDER_AUTHORITY,
     var collectionInfos: List<CollectionInfo> = DEFAULT_COLLECTION_INFO,
     var media: List<Media> = DEFAULT_MEDIA,
     var itemsBeforeCount: Int = DEFAULT_ITEMS_BEFORE_COUNT,
@@ -237,6 +246,7 @@ class TestMediaProvider(
     var mediaSets: List<Group.MediaSet> = DEFAULT_MEDIA_SETS,
 ) : MockContentProvider() {
     var lastRefreshMediaRequest: Bundle? = null
+    var lastRefreshCategoriesAndAlbumsRequest: Bundle? = null
     var TEST_GRANTS_COUNT = 2
 
     override fun query(
@@ -292,6 +302,10 @@ class TestMediaProvider(
                 initMedia(extras)
                 null
             }
+            "picker_categories_and_albums_init" -> {
+                lastRefreshCategoriesAndAlbumsRequest = extras
+                null
+            }
             MediaProviderClient.SEARCH_REQUEST_INIT_CALL_METHOD -> {
                 bundleOf(MediaProviderClient.SEARCH_REQUEST_ID to searchRequestId)
             }
@@ -304,6 +318,15 @@ class TestMediaProvider(
                                 searchProviders?.map { it.authority }?.toCollection(this)
                             }
                 )
+
+            MediaProviderClient.GET_CLOUD_PROVIDER_METHOD -> {
+                val bundle = Bundle()
+                bundle.putString(
+                    MediaProviderClient.GET_CLOUD_PROVIDER_RESULT,
+                    providerSelectedByUser,
+                )
+                bundle
+            }
             else -> throw UnsupportedOperationException("Could not recognize method $method")
         }
     }

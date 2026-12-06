@@ -32,7 +32,11 @@ import static com.android.providers.media.backupandrestore.BackupAndRestoreTestU
 import static com.android.providers.media.backupandrestore.BackupAndRestoreTestUtils.isLevelDbAtLatestVersion;
 import static com.android.providers.media.backupandrestore.BackupAndRestoreUtils.BACKUP_COLUMNS;
 import static com.android.providers.media.backupandrestore.BackupAndRestoreUtils.CURRENT_LEVEL_DB_VERSION_KEY;
+import static com.android.providers.media.backupandrestore.BackupAndRestoreUtils.SHARED_PREFERENCE_NAME;
 import static com.android.providers.media.backupandrestore.BackupAndRestoreUtils.isBackupAndRestoreSupported;
+import static com.android.providers.media.backupandrestore.BackupExecutor.BACKUP_FAILURE_COUNT_KEY;
+import static com.android.providers.media.backupandrestore.BackupExecutor.MAX_BACKUP_FAILURES;
+import static com.android.providers.media.backupandrestore.TestBackupExecutor.BACKUP_ROWS_BATCH_LIMIT;
 import static com.android.providers.media.scan.MediaScanner.REASON_UNKNOWN;
 import static com.android.providers.media.scan.MediaScannerTest.stage;
 
@@ -43,6 +47,7 @@ import static org.junit.Assume.assumeFalse;
 import static org.junit.Assume.assumeTrue;
 
 import android.Manifest;
+import android.content.ContentProviderClient;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -52,7 +57,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
-import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.MediaStore;
 
@@ -61,6 +65,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
 
 import com.android.providers.media.IsolatedContext;
+import com.android.providers.media.MediaProvider;
 import com.android.providers.media.R;
 import com.android.providers.media.TestConfigStore;
 import com.android.providers.media.leveldb.LevelDBEntry;
@@ -87,7 +92,6 @@ import java.util.Optional;
 import java.util.Set;
 
 @RunWith(AndroidJUnit4.class)
-@EnableFlags({com.android.providers.media.flags.Flags.FLAG_ENABLE_BACKUP_AND_RESTORE})
 public final class BackupExecutorTest {
 
     @Rule
@@ -137,12 +141,17 @@ public final class BackupExecutorTest {
                 mIsolatedContext.getFilesDir().getAbsolutePath() + "/backup/external_primary";
         FileUtils.deleteContents(mDownloadsDir);
         LevelDBManager.delete(mLevelDbPath);
+
+        mIsolatedContext.getSharedPreferences(SHARED_PREFERENCE_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(BACKUP_FAILURE_COUNT_KEY, 0).commit();
     }
 
     @After
     public void tearDown() {
         // Delete leveldb directory after test
         LevelDBManager.delete(mLevelDbPath);
+        // clear all entries from the files table
+        mModern.scanDirectory(mDownloadsDir, REASON_UNKNOWN);
         InstrumentationRegistry.getInstrumentation()
                 .getUiAutomation().dropShellPermissionIdentity();
     }
@@ -178,14 +187,13 @@ public final class BackupExecutorTest {
             stageNewFile(R.raw.large_xmp, file);
 
             mModern.scanDirectory(mDownloadsDir, REASON_UNKNOWN);
-            // Run idle maintenance to backup data
-            MediaStore.runIdleMaintenance(mIsolatedResolver);
+            triggerFullBackup();
 
             // Stage another file to test incremental backup
             file = new File(mDownloadsDir, "l_" + SystemClock.elapsedRealtimeNanos() + ".mp4");
             stageNewFile(R.raw.large_xmp, file);
-            // Run idle maintenance again for incremental backup
-            MediaStore.runIdleMaintenance(mIsolatedResolver);
+            mModern.scanDirectory(mDownloadsDir, REASON_UNKNOWN);
+            triggerFullBackup();
 
             Bundle bundle = new Bundle();
             bundle.putString(ContentResolver.QUERY_ARG_SQL_SELECTION,
@@ -221,7 +229,7 @@ public final class BackupExecutorTest {
             assertThat(scannedFiles).containsAtLeastElementsIn(mStagedFiles);
             assertWithMessage("Database does not have entries for staged files").that(
                     pathToAttributesMap).isNotEmpty();
-            LevelDBInstance levelDBInstance = LevelDBManager.getInstance(mLevelDbPath);
+            LevelDBInstance levelDBInstance = LevelDBManager.getInstance(mLevelDbPath).get();
             assertThat(isLevelDbAtLatestVersion(levelDBInstance)).isTrue();
             for (String path : pathToAttributesMap.keySet()) {
                 LevelDBResult levelDBResult = levelDBInstance.query(path);
@@ -250,10 +258,9 @@ public final class BackupExecutorTest {
 
             mModern.scanDirectory(mDownloadsDir, REASON_UNKNOWN);
 
-            // Run idle maintenance to backup data
-            MediaStore.runIdleMaintenance(mIsolatedResolver);
+            triggerFullBackup();
 
-            LevelDBInstance levelDBInstance = LevelDBManager.getInstance(mLevelDbPath);
+            LevelDBInstance levelDBInstance = LevelDBManager.getInstance(mLevelDbPath).get();
             assertThat(isLevelDbAtLatestVersion(levelDBInstance)).isTrue();
 
             // set level db version to some older version & set null value for given file path
@@ -265,11 +272,11 @@ public final class BackupExecutorTest {
             updateDownloadUriValue(file.getAbsolutePath());
             updateAudioColumns(file.getAbsolutePath());
 
-            // run idle maintenance again. It should recreate leveldb instance with latest version
+            // trigger backup. It should recreate leveldb instance with latest version
             // and should have correct backed up value since level db is recreated.
-            MediaStore.runIdleMaintenance(mIsolatedResolver);
+            triggerFullBackup();
 
-            levelDBInstance = LevelDBManager.getInstance(mLevelDbPath);
+            levelDBInstance = LevelDBManager.getInstance(mLevelDbPath).get();
             assertThat(isLevelDbAtLatestVersion(levelDBInstance)).isTrue();
 
             String value = levelDBInstance.query(file.getPath()).getValue();
@@ -315,6 +322,146 @@ public final class BackupExecutorTest {
         assertThat(LevelDBManager.isLevelDbPresentForPath(mLevelDbPath)).isFalse();
     }
 
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.BAKLAVA)
+    public void testBackupDirDeletedWhenMaxFailuresReached() throws Exception {
+        assumeTrue(isBackupAndRestoreSupported(mIsolatedContext));
+
+        LevelDBManager.getInstance(mLevelDbPath);
+        assertThat(LevelDBManager.isLevelDbPresentForPath(mLevelDbPath)).isTrue();
+
+        // Assume max failure threshold has been met
+        mIsolatedContext.getSharedPreferences(SHARED_PREFERENCE_NAME, Context.MODE_PRIVATE)
+                .edit().putInt(BACKUP_FAILURE_COUNT_KEY, MAX_BACKUP_FAILURES).commit();
+
+        try {
+            File file = new File(mDownloadsDir, "failure_test_"
+                    + SystemClock.elapsedRealtimeNanos() + ".jpg");
+            stageNewFile(R.raw.test_image, file);
+            mModern.scanDirectory(mDownloadsDir, REASON_UNKNOWN);
+
+            triggerFullBackup();
+
+            // Assert that the database was completely removed
+            assertThat(LevelDBManager.isLevelDbPresentForPath(mLevelDbPath)).isFalse();
+        } finally {
+            FileUtils.deleteContents(mDownloadsDir);
+            mStagedFiles.clear();
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.BAKLAVA)
+    public void testBackupFailureCount_resetsOnSuccess() throws Exception {
+        assumeTrue(isBackupAndRestoreSupported(mIsolatedContext));
+
+        // Set the failure counter to a non-zero value to simulate previous failures
+        mIsolatedContext.getSharedPreferences(SHARED_PREFERENCE_NAME, Context.MODE_PRIVATE)
+                .edit().putInt(BACKUP_FAILURE_COUNT_KEY, 5).commit();
+
+        try {
+            File file = new File(mDownloadsDir, "success_test_"
+                    + SystemClock.elapsedRealtimeNanos() + ".jpg");
+            stageNewFile(R.raw.test_image, file);
+            mModern.scanDirectory(mDownloadsDir, REASON_UNKNOWN);
+
+            triggerFullBackup();
+
+            // Retrieve LevelDB instance and verify the file was actually backed up
+            // by reading its serialized value back from the database.
+            LevelDBInstance levelDBInstance = LevelDBManager.getInstance(mLevelDbPath).get();
+            LevelDBResult levelDBResult = levelDBInstance.query(file.getPath());
+
+            assertWithMessage("Failed to read backed up file from LevelDB")
+                    .that(levelDBResult.isSuccess()).isTrue();
+            assertWithMessage("Backed up file metadata in LevelDB should not be empty")
+                    .that(levelDBResult.getValue()).isNotEmpty();
+
+            // Assert that the counter was completely reset upon a successful run
+            assertThat(mIsolatedContext.getSharedPreferences(SHARED_PREFERENCE_NAME,
+                            Context.MODE_PRIVATE).getInt(BACKUP_FAILURE_COUNT_KEY, 0)).isEqualTo(0);
+        } finally {
+            // Clean up staged files to prevent test pollution
+            FileUtils.deleteContents(mDownloadsDir);
+            mStagedFiles.clear();
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.BAKLAVA)
+    public void testIncrementalBackupPagination() throws Exception {
+        assumeTrue(isBackupAndRestoreSupported(mIsolatedContext));
+
+        try {
+            // Stage 30 files
+            int totalFiles = 30;
+            for (int i = 0; i < totalFiles; i++) {
+                File file = new File(mDownloadsDir, "incremental_file_" + i + "_"
+                        + SystemClock.elapsedRealtimeNanos() + ".jpg");
+                stageNewFile(R.raw.test_image, file);
+                mModern.scanFile(file, REASON_UNKNOWN);
+            }
+
+            // Run idle maintenance - Batch 1 (15 entries expected)
+            MediaStore.runIdleMaintenance(mIsolatedResolver);
+            MediaStore.waitForIdle(mIsolatedResolver);
+            verifyLevelDbEntryCount(BACKUP_ROWS_BATCH_LIMIT);
+
+            // Run idle maintenance - Batch 2 (29 total entries expected)
+            // We expect 29 not 30 entries since BackupExecutor queries for
+            // generationNumber >= previous generation number. So 1 file will be reprocessed and
+            // 14 new files will be processed.
+            MediaStore.runIdleMaintenance(mIsolatedResolver);
+            MediaStore.waitForIdle(mIsolatedResolver);
+            verifyLevelDbEntryCount(2 * BACKUP_ROWS_BATCH_LIMIT - 1);
+        } finally {
+            FileUtils.deleteContents(mDownloadsDir);
+            mStagedFiles.clear();
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.BAKLAVA)
+    public void testFullBackup() throws Exception {
+        assumeTrue(isBackupAndRestoreSupported(mIsolatedContext));
+
+        try (ContentProviderClient cpc = mIsolatedResolver
+                .acquireContentProviderClient(MediaStore.AUTHORITY)) {
+            final MediaProvider provider = ((MediaProvider) cpc.getLocalContentProvider());
+
+            // Stage 100 files
+            int totalFiles = 100;
+            for (int i = 0; i < totalFiles; i++) {
+                File file = new File(mDownloadsDir, "full_backup_file_" + i + "_"
+                        + SystemClock.elapsedRealtimeNanos() + ".jpg");
+                stageNewFile(R.raw.test_image, file);
+            }
+
+            mModern.scanDirectory(mDownloadsDir, REASON_UNKNOWN);
+
+            // Trigger full backup - Should process all 100 entries in one trigger
+            provider.triggerFullBackup();
+            verifyLevelDbEntryCount(100);
+
+        } finally {
+            FileUtils.deleteContents(mDownloadsDir);
+            mStagedFiles.clear();
+        }
+    }
+
+    private void verifyLevelDbEntryCount(int expectedCount) {
+        LevelDBInstance levelDBInstance = LevelDBManager.getInstance(mLevelDbPath).get();
+        int actualCount = 0;
+        for (File stagedFile : mStagedFiles) {
+            LevelDBResult levelDBResult = levelDBInstance.query(stagedFile.getAbsolutePath());
+            if (levelDBResult.isSuccess()) {
+                actualCount++;
+            }
+        }
+        assertWithMessage("Unexpected number of entries in LevelDB")
+                .that(actualCount).isEqualTo(expectedCount);
+    }
+
     private void stageNewFile(int resId, File file) throws IOException {
         file.createNewFile();
         mStagedFiles.add(file);
@@ -350,5 +497,13 @@ public final class BackupExecutorTest {
         values.put(DOWNLOAD_URI, DUMMY_DOWNLOAD_URI);
 
         mIsolatedResolver.update(uri, values, selection, selectionArgs);
+    }
+
+    private void triggerFullBackup() {
+        try (ContentProviderClient cpc = mIsolatedResolver
+                .acquireContentProviderClient(MediaStore.AUTHORITY)) {
+            final MediaProvider provider = ((MediaProvider) cpc.getLocalContentProvider());
+            provider.triggerFullBackup();
+        }
     }
 }
